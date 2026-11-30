@@ -29,18 +29,30 @@ internal data class TextViewport(
 }
 
 internal class TextWindow(val generation: String, val blocks: List<TextBlock>) {
+    val footerKey get() = "$generation:end"
     fun itemKey(block: TextBlock) = "$generation:${block.start}"
 
     /** A new data set can coexist with the previous layout until the next measure pass. */
     fun viewport(list: LazyListState): TextViewport? {
         val info = list.layoutInfo
-        if (blocks.isEmpty() || info.totalItemsCount != blocks.size || info.visibleItemsInfo.isEmpty()) return null
-        if (info.visibleItemsInfo.any { item -> blocks.getOrNull(item.index)?.let(::itemKey) != item.key }) return null
-        val item = info.visibleItemsInfo.firstOrNull { it.index == list.firstVisibleItemIndex } ?: return null
-        val block = blocks.firstOrNull { itemKey(it) == item.key } ?: return null
-        return TextViewport(block, list.firstVisibleItemScrollOffset, item.index,
-            info.visibleItemsInfo.last().index,
-            info.visibleItemsInfo.map { blocks[it.index].start }, !list.canScrollForward)
+        if (blocks.isEmpty() || info.visibleItemsInfo.isEmpty()) return null
+        if (info.totalItemsCount !in blocks.size..blocks.size + 1) return null
+        val visible = info.visibleItemsInfo.filterNot { it.index == blocks.size && it.key == footerKey }
+        if (visible.any { blocks.getOrNull(it.index)?.let(::itemKey) != it.key }) return null
+        val last = visible.lastOrNull()
+        val bodyHeight = info.viewportEndOffset - info.afterContentPadding
+        val atEnd = last == null || (last.index == blocks.lastIndex && last.offset + last.size <= bodyHeight)
+        val first = list.firstVisibleItemIndex.coerceAtMost(blocks.lastIndex)
+        val starts = visible.map { blocks[it.index].start }.ifEmpty { listOf(blocks.last().start) }
+        if (atEnd && info.totalItemsCount == blocks.size + 1) {
+            // Clamp the saved top line to the last text-only viewport while the footer scrolls in.
+            var index = blocks.lastIndex
+            var offset = blocks[index].layout.size.height - bodyHeight
+            while (index > 0 && offset < 0) { index--; offset += blocks[index].layout.size.height }
+            return TextViewport(blocks[index], offset.coerceAtLeast(0), first, blocks.lastIndex, starts, true)
+        }
+        return TextViewport(blocks[first], list.firstVisibleItemScrollOffset, first, last?.index ?: first,
+            starts, atEnd || !list.canScrollForward)
     }
 
     /** Caller owns a single prefetch coroutine and cancels it on seek/layout/book changes. */

@@ -104,9 +104,18 @@ class TextLayoutEngine(val doc: TextDocument, val key: String, private val style
     override suspend fun previous(end: Long): TextBlock {
         // A later bounded read may have cached a shorter block at this checkpoint.
         // Treat the checkpoint as a starting point, then reach the exact boundary.
-        val start = checkpoint(end, true) ?: paragraphStart((end - 1).coerceAtLeast(0))
+        val start = checkpoint(end, true) ?: previousParagraphGroup(end)
         var current = block(start, end)
         while (current.end < end) current = block(current.end, end)
         return current
+    }
+
+    private suspend fun previousParagraphGroup(end: Long): Long {
+        val begin = (end - 2048).coerceAtLeast(0)
+        if (begin == 0L) return 0
+        // Start at a complete paragraph within one normal block. Exclude the LF at
+        // end - 1 so that even an empty last paragraph makes backward progress.
+        val lf = withContext(Dispatchers.IO) { doc.read(begin - 1, (end - begin).toInt()).indexOf('\n') }
+        return if (lf >= 0) begin + lf else paragraphStart(end - 1)
     }
 }

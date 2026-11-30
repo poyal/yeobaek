@@ -32,22 +32,4 @@ class ReadingEndTest {
         assertEquals("Volume 2", nextReadingEntry(entries, "Volume 1") { it.name == "Volume 2" }?.name)
         assertEquals("Volume 3.cbz", nextReadingEntry(entries, "Volume 2") { false }?.name)
     }
-    @Test fun restoredEndAndSettingsChangesDoNotAnnounceUntilReaderAdvances() {
-        val signal = ReadingEndSignal()
-        assertFalse(signal.take(true, true, true))
-        signal.advance(true)
-        assertFalse(signal.take(false, true, true))
-        signal.cancel()
-        assertFalse(signal.take(true, true, true))
-        signal.advance(false)
-        assertFalse(signal.take(true, true, true))
-    }
-    @Test fun completionWaitsForBothRenderAndGestureAndConsumesTheIntent() {
-        val signal = ReadingEndSignal()
-        signal.advance(true)
-        assertFalse(signal.take(true, false, true))
-        assertFalse(signal.take(true, true, false))
-        assertTrue(signal.take(true, true, true))
-        assertFalse(signal.take(true, true, true))
-    }
 }

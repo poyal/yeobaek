@@ -42,9 +42,8 @@ fun epubColors(p: EpubReaderPreferences, fixed: Boolean, app: PaperColors) = if 
     val completed by reader.completed.collectAsStateWithLifecycle()
     val at by reader.locator.collectAsStateWithLifecycle()
     val marks by reader.marks.collectAsStateWithLifecycle()
-    val toggledChrome by reader.chrome.collectAsStateWithLifecycle()
+    val toggledChrome by vm.readerChrome.collectAsStateWithLifecycle()
     val chrome = toggledChrome || prefs.menuVisibility == MenuVisibility.ALWAYS
-    LaunchedEffect(prefs.menuVisibility) { if (prefs.menuVisibility == MenuVisibility.ALWAYS) reader.chrome.value = true }
     val ready by reader.ready.collectAsStateWithLifecycle()
     val navigation by reader.navigation.collectAsStateWithLifecycle()
     val returnLocation by reader.returnLocation.collectAsStateWithLifecycle()
@@ -60,6 +59,11 @@ fun epubColors(p: EpubReaderPreferences, fixed: Boolean, app: PaperColors) = if 
         EpubChapterButtons.HIDDEN -> false
     }
     val resourceIndex = navigation.resourceIndex.takeIf { it >= 0 } ?: opened.document.resourceIndex(at)
+    val lastResource = resourceIndex == opened.document.publication.readingOrder.lastIndex
+    var endHeight by remember(opened.token, density) { mutableStateOf(0.dp) }
+    val inlineChapterEnd = chapterNavigation && !navigation.horizontalViewport
+    val pagedEnd = !inlineChapterEnd && lastResource
+    val pageBottom = bottom + if (chapterNavigation && !inlineChapterEnd) 56.dp else 0.dp
     val chapterTitle = opened.document.outline.getOrNull(navigation.outlineIndex)?.title
         ?: opened.document.chapterTitle(resourceIndex)
     val measuring = top == 0.dp || bottom == 0.dp
@@ -69,7 +73,7 @@ fun epubColors(p: EpubReaderPreferences, fixed: Boolean, app: PaperColors) = if 
             // Page mode needs the measured toolbar heights before restoring. Scroll mode uses
             // the full viewport with document-edge clearance, so toggling chrome never reflows it.
             if (!measuring) key(opened.token) {
-                Box(Modifier.fillMaxSize().then(if (chapterNavigation) Modifier else Modifier.padding(top = top, bottom = bottom))
+                Box(Modifier.fillMaxSize().then(if (inlineChapterEnd) Modifier else Modifier.padding(top = top, bottom = pageBottom + if (pagedEnd) endHeight else 0.dp))
                     .clipToBounds().onSizeChanged { bodyHeight = it.height }) {
                   AndroidView(factory = { context ->
                     FrameLayout(context).apply {
@@ -87,23 +91,28 @@ fun epubColors(p: EpubReaderPreferences, fixed: Boolean, app: PaperColors) = if 
                     val fm = (view.context as FragmentActivity).supportFragmentManager
                     fm.findFragmentByTag(opened.token)?.let { fm.beginTransaction().remove(it).commitNowAllowingStateLoss() }
                 })
-                  if (chapterNavigation) {
+                  if (inlineChapterEnd) {
                       val actionTop = navigation.endActionTop
                       val visible = actionTop != null && !navigation.moving && ready
-                      EpubChapterEnd(
-                          nextTitle = if (resourceIndex < opened.document.publication.readingOrder.lastIndex)
-                              opened.document.chapterTitle(resourceIndex + 1) else null,
-                          enabled = visible,
-                          bottomInset = bottom + 56.dp,
-                          modifier = Modifier.fillMaxWidth().offset {
-                              IntOffset(0, if (visible) (actionTop!! * bodyHeight).roundToInt() else bodyHeight + 1)
-                          }.wrapContentHeight(Alignment.Top, unbounded = true)
-                              .onSizeChanged { reader.endActionHeight.value = it.height }
-                              .then(if (!visible) Modifier.clearAndSetSemantics {} else Modifier),
-                          onNext = { reader.renderer?.advance(true) },
-                      )
+                      val endModifier = Modifier.fillMaxWidth().offset {
+                          IntOffset(0, if (visible) (actionTop!! * bodyHeight).roundToInt() else bodyHeight + 1)
+                      }.wrapContentHeight(Alignment.Top, unbounded = true)
+                          .onSizeChanged { reader.endActionHeight.value = it.height }
+                          .then(if (!visible) Modifier.clearAndSetSemantics {} else Modifier)
+                      if (lastResource) {
+                          Box(endModifier.background(colors.surface).padding(bottom = bottom + 56.dp)) {
+                              ReadingEndFooter(vm, opened.token, visible = visible)
+                          }
+                      } else EpubChapterEnd(opened.document.chapterTitle(resourceIndex + 1), visible, bottom + 56.dp,
+                          endModifier, onNext = { reader.renderer?.advance(true) })
                   }
                 }
+            }
+            val lastPage = if (chapterNavigation && navigation.scroll) navigation.atEnd else !navigation.canGoNext
+            if (!inlineChapterEnd) {
+                val visible = pagedEnd && ready && navigation.resourceIndex == resourceIndex && lastPage && !navigation.moving
+                ReadingEndFooter(vm, opened.token, Modifier.align(Alignment.BottomCenter).padding(bottom = pageBottom)
+                    .onSizeChanged { endHeight = with(density) { it.height.toDp() } }, visible = visible, paged = true)
             }
             if (!ready) CircularProgressIndicator(Modifier.align(Alignment.Center).testTag("epub_loading"))
             if (chrome || measuring) {
@@ -188,16 +197,12 @@ fun epubColors(p: EpubReaderPreferences, fixed: Boolean, app: PaperColors) = if 
     }
 }
 
-@Composable private fun EpubChapterEnd(nextTitle: String?, enabled: Boolean, bottomInset: Dp, modifier: Modifier = Modifier, onNext: () -> Unit) {
+@Composable private fun EpubChapterEnd(nextTitle: String, enabled: Boolean, bottomInset: Dp, modifier: Modifier = Modifier, onNext: () -> Unit) {
     Column(modifier.background(LocalPaper.current.surface).padding(bottom = bottomInset).padding(horizontal = 20.dp, vertical = 16.dp)
         .testTag("epub_chapter_end"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (nextTitle == null) {
-            Text("책의 끝입니다", color = LocalPaper.current.muted, modifier = Modifier.testTag("epub_book_end"))
-        } else {
-            Text(nextTitle, color = LocalPaper.current.muted, maxLines = 2,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("epub_next_chapter_title"))
-            PaperButton("다음으로", "epub_next_chapter", Modifier.fillMaxWidth(), enabled = enabled, onClick = onNext)
-        }
+        Text(nextTitle, color = LocalPaper.current.muted, maxLines = 2,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("epub_next_chapter_title"))
+        PaperButton("다음으로", "epub_next_chapter", Modifier.fillMaxWidth(), enabled = enabled, onClick = onNext)
     }
 }
 

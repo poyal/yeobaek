@@ -111,7 +111,8 @@ class ReaderViewportTest {
             compose.onNodeWithTag("line_spacing_value").performScrollTo().assertTextContains("줄 간격 · 1.65배")
             compose.onNodeWithTag("page_back").performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag("layout_loading").fetchSemanticsNodes().isEmpty() }
-            assertTrue("Reflow must keep the same sentence", kotlin.math.abs(vm.currentPosition!!.offset - before) < 40)
+            val after = vm.currentPosition!!.offset
+            assertTrue("Reflow must keep the same sentence: $before -> $after", kotlin.math.abs(after - before) < 40)
         }
     }
 
@@ -147,7 +148,7 @@ class ReaderViewportTest {
                 }
                 compose.runOnIdle {
                     if (pdf) native<PdfDocumentView>().move(PdfLocator(page = 1))
-                    else native<ImageDocumentView>().move(ImageLocator(page = 1), announceEnd = false)
+                    else native<ImageDocumentView>().move(ImageLocator(page = 1))
                 }
                 compose.onNodeWithTag("${prefix}_settings").performClick()
                 compose.onNodeWithTag("scope_BOOK").performScrollTo().performClick()
@@ -207,7 +208,7 @@ class ReaderViewportTest {
             withBook(extension, mime, bytes) {
                 compose.waitUntil(20_000) { runCatching { native<ImageDocumentView>().renderStatus().let { it.visible > 0 && it.complete == it.visible && it.settled } }.getOrDefault(false) }
                 val view = native<ImageDocumentView>()
-                compose.runOnIdle { view.move(ImageLocator(y = .25f), announceEnd = false) }
+                compose.runOnIdle { view.move(ImageLocator(y = .25f)) }
                 compose.waitUntil(20_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible && it.settled } }
                 val before = compose.runOnIdle { view.locator() }
                 compose.onNodeWithTag("image_body").performTouchInput { click() }

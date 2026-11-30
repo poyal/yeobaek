@@ -30,9 +30,9 @@ import java.util.UUID
 class EpubReaderTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as YeobaekApplication
-    private fun book(fixed: Boolean, paragraphs: Int = 60, nestedOutline: Boolean = false): Pair<DocumentEntry, Uri> {
+    private fun book(fixed: Boolean, paragraphs: Int = 60, nestedOutline: Boolean = false, vertical: Boolean = false): Pair<DocumentEntry, Uri> {
         val name = "epub-test-${UUID.randomUUID()}.epub"
-        val file = EpubFixtures.write(File(context.cacheDir, name), fixed = fixed, paragraphs = paragraphs, nestedOutline = nestedOutline)
+        val file = EpubFixtures.write(File(context.cacheDir, name), fixed = fixed, paragraphs = paragraphs, nestedOutline = nestedOutline, vertical = vertical)
         val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, "application/epub+zip")
             put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/YeobaekEpubTests")
@@ -184,7 +184,7 @@ class EpubReaderTest {
             compose.onNodeWithTag("epub_next").assertIsDisplayed()
             repeat(2) { toggle ->
                 compose.onNodeWithTag("epub_body").performTouchInput { click() }
-                compose.waitUntil(5_000) { vm.epubReader.chrome.value == (toggle == 1) }
+                compose.waitUntil(5_000) { vm.readerChrome.value == (toggle == 1) }
                 if (toggle == 0) compose.onNodeWithTag("epub_next").assertDoesNotExist()
                 else compose.onNodeWithTag("epub_next").assertIsDisplayed()
                 assertEquals(bounds, compose.onNodeWithTag("epub_body").fetchSemanticsNode().boundsInRoot)
@@ -208,7 +208,7 @@ class EpubReaderTest {
             compose.onNodeWithTag("epub_link_return").assertIsDisplayed().performClick()
             waitChapter(vm, 1)
             compose.onNodeWithTag("epub_body").performTouchInput { click() }
-            compose.waitUntil(5_000) { !vm.epubReader.chrome.value }
+            compose.waitUntil(5_000) { !vm.readerChrome.value }
             withContext(Dispatchers.Main) { vm.epubReader.userNavigation() }
             script("window.scrollTo(0, document.scrollingElement.scrollHeight)")
             compose.waitUntil(10_000) { vm.epubReader.navigation.value.endActionTop != null }
@@ -282,7 +282,7 @@ class EpubReaderTest {
             val topBefore = script("document.getElementById('p20').getBoundingClientRect().top")!!.toDouble()
             repeat(3) { toggle ->
                 compose.onNodeWithTag("epub_body").performTouchInput { click() }
-                compose.waitUntil(5_000) { vm.epubReader.chrome.value == (toggle % 2 == 1) }
+                compose.waitUntil(5_000) { vm.readerChrome.value == (toggle % 2 == 1) }
                 assertEquals(bounds, compose.onNodeWithTag("epub_body").fetchSemanticsNode().boundsInRoot)
                 assertEquals("Menu toggles must not move the reading line", topBefore,
                     script("document.getElementById('p20').getBoundingClientRect().top")!!.toDouble(), 1.0)
@@ -311,8 +311,7 @@ class EpubReaderTest {
             script("window.scrollTo(0, document.scrollingElement.scrollHeight)")
             compose.waitUntil(10_000) { vm.epubReader.navigation.value.endActionTop != null }
             compose.waitUntil(10_000) { vm.epubReader.completed.value }
-            withContext(Dispatchers.Main) { vm.dismissReadingEnd() }
-            compose.onNodeWithTag("epub_book_end").assertIsDisplayed()
+            compose.onNodeWithTag("reading_end_next").assertIsDisplayed()
             compose.onNodeWithTag("epub_next_chapter").assertDoesNotExist()
         } finally {
             close(vm); bookId?.let { context.database.library().forget(it) }
@@ -355,6 +354,29 @@ class EpubReaderTest {
         } finally {
             close(vm); bookId?.let { context.database.library().forget(it) }
             context.readerSettings.update { original }; context.contentResolver.delete(uri, null, null)
+        }
+    }
+
+    @Test fun verticalWritingShowsTheBookActionOnItsLastPage() = runBlocking<Unit> {
+        val vm = ViewModelProvider(compose.activity)[AppViewModel::class.java]
+        val (entry, uri) = book(false, paragraphs = 1, vertical = true)
+        var bookId: String? = null
+        try {
+            withContext(Dispatchers.Main) { vm.chooseResume(false); vm.open(entry) }
+            waitReady(vm); bookId = vm.currentBook!!.id
+            for (chapter in 2..3) {
+                compose.onNodeWithTag("epub_next").performClick()
+                waitChapter(vm, chapter)
+            }
+            compose.waitUntil(10_000) { vm.epubReader.navigation.value.horizontalViewport }
+            assertTrue("The final chapter needs room for readable text", script("innerHeight")!!.toInt() > 0)
+            script("window.scrollTo(-document.scrollingElement.scrollWidth, 0)")
+            compose.waitUntil(10_000) { vm.epubReader.navigation.value.let { it.horizontalViewport && it.atEnd } }
+            compose.waitUntil(10_000) { vm.ui.value.readingEnd?.loading == false }
+            compose.onNodeWithTag("reading_end_next").assertIsDisplayed().assertIsNotEnabled().assertTextContains("마지막입니다")
+        } finally {
+            close(vm); bookId?.let { context.database.library().forget(it) }
+            context.contentResolver.delete(uri, null, null)
         }
     }
 
@@ -440,12 +462,9 @@ class EpubReaderTest {
             withContext(Dispatchers.Main) { vm.chooseResume(false); vm.screen("folder"); vm.open(entry) }
             waitReady(vm); bookId = vm.currentBook!!.id
             compose.onNodeWithTag("epub_next").performClick()
-            compose.waitUntil(15_000) { vm.epubReader.locator.value?.href.toString().contains("chapter2") }
-            compose.onNodeWithTag("epub_body").performTouchInput {
-                swipe(start = center.copy(y = height * .75f), end = center.copy(y = height * .25f), durationMillis = 400)
-            }
-            // Let the native WebView fling settle before measuring the saved reading anchor.
-            delay(2500)
+            waitChapter(vm, 2)
+            script("document.getElementById('p20').scrollIntoView()")
+            compose.waitUntil(10_000) { (vm.epubReader.locator.value?.locations?.progression ?: 0.0) > 0.0 }
             val anchor = withContext(Dispatchers.Main) { vm.epubReader.capture() }!!
             assertNotNull(anchor.locations.cssSelector)
             compose.onNodeWithTag("epub_bookmark").performClick()
@@ -496,9 +515,9 @@ class EpubReaderTest {
         val (entry, uri) = book(false)
         var bookId: String? = null
         suspend fun settings(mode: EpubMode, enabled: Boolean) {
-            if (!vm.epubReader.chrome.value) {
+            if (!vm.readerChrome.value) {
                 compose.onNodeWithTag("epub_body").performTouchInput { click(center) }
-                compose.waitUntil(3000) { vm.epubReader.chrome.value }
+                compose.waitUntil(3000) { vm.readerChrome.value }
             }
             openDetailedSettings()
             compose.onNodeWithTag("scope_BOOK").performClick()

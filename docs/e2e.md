@@ -68,7 +68,7 @@ T06뿐 아니라 T08·T09를 같은 성능 작업에서 검사합니다. 파일 
 | S05 | CBZ·CBR·CB7·이미지 폴더 → 번호·썸네일 → 넓은 페이지 좌우 분할·책갈피 → PID 교체·자르기; 첫 절반을 완독으로 오인하지 않음 | `FullJourneyTest`, 이미지 엔진·제스처 계측 |
 | S06 | EPUB 장 끝·목차·내부 링크·복귀·검색·복사·책갈피·모드 변경·고정 지면 확대; 검색 결과의 다음·이전 묶음에서 첫 항목 표시와 원위치 복귀 | `FullJourneyTest`, `EpubJourneyTest`, `EpubReaderTest` |
 | S07 | 실제 PID 종료 후 수락·거절, 명시적 닫기, 회전과 재부팅을 구분 | 형식별 journey, `RecoveryFormatsJourneyTest`, `UpgradeJourneyTest` |
-| S08 | TXT → PDF → CBZ → EPUB 순서로 마지막 페이지·다음 책; 마지막 책에서 처음으로 순환하지 않음. 느린 외부 TXT 준비 취소 → 이미지 열기; 늦은 완료 무효화·원본 파이프 닫힘 | `FullJourneyTest`, `ExternalOpenTest` |
+| S08 | 메뉴를 숨기고 TXT → TXT → PDF → CBZ → EPUB 순서로 엽니다. 마지막 버튼 비활성화, 삭제된 다음 파일의 재조회, 앱 복귀 후 새 파일과 연속 탭, 다음 TXT의 인코딩 미리보기·적용을 확인합니다. 느린 외부 TXT 준비를 취소하고 이미지를 열어 늦은 완료 무효화와 원본 파이프 닫힘을 확인합니다. | `FullJourneyTest`, `ExternalOpenTest` |
 | S09 | 공통 → 폴더 → 책 설정 덮어쓰기 → 형제 책 상속 → 개별 해제 → 다른 형식 초기화; 값 독립성. TXT·PDF·이미지 빠른 설정을 연 직후 스크롤해도 시트 유지 | `FullJourneyTest`, `BackupSettingsJourneyTest`, 설정 계측 |
 | S10 | 캐시 정리·원본 변경/이동·목록 갱신·재연결·기록 삭제; PDF 변경 취소·이전 책갈피 보존, 이미지 앞 페이지 삽입/삭제 후 같은 이미지 복원 | `RecoveryJourneyTest`, `RecoveryFormatsJourneyTest`, `EpubJourneyTest`, 저장소 계측 |
 | S11 | 네 형식 위치·책갈피 생성 → 실제 SAF 백업 → 새 앱 복원 취소·확정 → 폴더 재연결 → 중복 가져오기; 현재 위치 우선·중복 없음 | `BackupSettingsJourneyTest`, `ReadingBackupTest` |

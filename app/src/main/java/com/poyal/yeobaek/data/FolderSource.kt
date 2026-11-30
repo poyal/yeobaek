@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import java.io.FileNotFoundException
 import java.text.Collator
 import java.util.Locale
@@ -69,8 +70,8 @@ class FolderSource(private val resolver: ContentResolver) {
     /** Resolve from the document itself so recent/resumed books do not use an unrelated UI folder. */
     fun parentPath(uri: String, knownPath: List<DocumentEntry>): List<DocumentEntry> {
         val document = Uri.parse(uri)
-        val id = DocumentsContract.getDocumentId(document)
         if (DocumentsContract.isTreeUri(document)) {
+            val id = DocumentsContract.getDocumentId(document)
             val rootId = DocumentsContract.getTreeDocumentId(document)
             if (id == rootId) return emptyList()
             val ids = try { DocumentsContract.findDocumentPath(resolver, document)?.path }
@@ -86,10 +87,13 @@ class FolderSource(private val resolver: ContentResolver) {
         // Some providers do not implement findDocumentPath. Verify membership before falling back.
         for (index in knownPath.indices.reversed()) {
             val parent = knownPath[index]
+            if (parent.uri.toUri().authority != document.authority) continue
             if (key(parent.uri) != key(uri) && list(parent.uri, parent.id).any { key(it.uri) == key(uri) }) {
                 return knownPath.take(index + 1)
             }
         }
+        // A standalone document grant has no accessible siblings outside a known folder.
+        if (!DocumentsContract.isTreeUri(document)) return emptyList()
         throw java.io.IOException("문서가 있는 폴더를 확인하지 못했습니다.")
     }
     fun release(uri: String) {

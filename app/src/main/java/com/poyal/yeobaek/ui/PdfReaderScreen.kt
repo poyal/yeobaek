@@ -51,11 +51,12 @@ fun pdfColors(prefs: PdfPreferences, app: PaperColors) = when (prefs.canvas) {
     val selection by reader.selection.collectAsStateWithLifecycle()
     val p = pdfColors(prefs, LocalPaper.current)
     val context = LocalContext.current
-    val nativeMenu by rememberUpdatedState(prefs.menuVisibility)
-    var chrome by rememberSaveable(opened.token) { mutableStateOf(true) }
-    LaunchedEffect(prefs.menuVisibility) { if (prefs.menuVisibility == MenuVisibility.ALWAYS) chrome = true }
-    var view by remember(opened.token) { mutableStateOf<PdfDocumentView?>(null) }
     val density = LocalDensity.current
+    val nativeMenu by rememberUpdatedState(prefs.menuVisibility)
+    val chrome by vm.readerChrome.collectAsStateWithLifecycle()
+    var endTop by remember(opened.token) { mutableStateOf<Int?>(null) }
+    var actionHeight by remember(opened.token, density) { mutableIntStateOf(with(density) { 96.dp.roundToPx() }) }
+    var view by remember(opened.token) { mutableStateOf<PdfDocumentView?>(null) }
     var headerHeight by remember { mutableIntStateOf(with(density) { 60.dp.roundToPx() }) }
     var footerHeight by remember { mutableIntStateOf(with(density) { 76.dp.roundToPx() }) }
     var consumed by remember(opened.token) { mutableLongStateOf(-1) }
@@ -65,9 +66,9 @@ fun pdfColors(prefs: PdfPreferences, app: PaperColors) = when (prefs.canvas) {
             key(opened.token) {
                 AndroidView(factory = { ctx -> PdfDocumentView(ctx).also { native ->
                     native.onReady = reader::ready
-                    native.onPosition = { reader.position(it); vm.readingProgress(opened.token, it.completed) }
-                    native.onEndReached = { vm.readingFinished(opened.token) }
-                    native.onTap = { if (nativeMenu == MenuVisibility.TAP) chrome = !chrome }
+                    native.onPosition = reader::position
+                    native.onEndActionTop = { endTop = it }
+                    native.onTap = { if (nativeMenu == MenuVisibility.TAP) vm.readerChrome.value = !vm.readerChrome.value }
                     native.onSelection = reader::select
                     native.onClearSelection = reader::clearSelection
                     native.onFailure = { failure = it }
@@ -76,10 +77,13 @@ fun pdfColors(prefs: PdfPreferences, app: PaperColors) = when (prefs.canvas) {
                     view = native
                 } }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("pdf_body"), onRelease = { it.dispose() }, update = { native ->
                     if (zoomReset != consumedZoomReset) { native.resetZoom(); consumedZoomReset = zoomReset }
-                    native.setContentInsets(headerHeight, footerHeight)
+                    native.setContentInsets(headerHeight, footerHeight, actionHeight)
                     native.configure(prefs, p.alt.toArgb()); native.highlight = highlight; native.selection = selection
                     seek?.takeIf { it.serial != consumed }?.let { native.move(it.locator); consumed = it.serial; reader.seek.compareAndSet(it, null) }
                 })
+            }
+            endTop?.let { top ->
+                ReadingEndFooter(vm, opened.token, Modifier.offset { IntOffset(0, top) }.onSizeChanged { actionHeight = it.height })
             }
             if (chrome || prefs.menuVisibility == MenuVisibility.ALWAYS) {
                 Surface(color = p.surface, contentColor = p.ink, modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { headerHeight = it.height }) {

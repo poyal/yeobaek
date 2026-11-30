@@ -41,9 +41,8 @@ import kotlinx.coroutines.flow.*
 @Composable fun ReaderScreen(vm: AppViewModel, opened: OpenBook, prefs: TxtPreferences, modifier: Modifier = Modifier,
     list: LazyListState = key(opened.token) { rememberLazyListState() }) {
     val colors = readerColors(prefs.paper, LocalPaper.current)
-    var chrome by rememberSaveable(opened.token) { mutableStateOf(true) }
+    val chrome by vm.readerChrome.collectAsStateWithLifecycle()
     val menu by rememberUpdatedState(prefs.menuVisibility)
-    LaunchedEffect(prefs.menuVisibility) { if (prefs.menuVisibility == MenuVisibility.ALWAYS) chrome = true }
     val seek by vm.seek.collectAsStateWithLifecycle()
     val searchQuery by remember(vm) { vm.ui.map { it.searchQuery }.distinctUntilChanged() }.collectAsStateWithLifecycle("")
     var highlights by remember(opened.token) { mutableStateOf<Map<Long, List<IntRange>>>(emptyMap()) }
@@ -145,9 +144,10 @@ import kotlinx.coroutines.flow.*
                     val lineHeight = block.layout.getLineBottom(line) - block.layout.getLineTop(line)
                     val pixel = block.layout.getLineTop(line) + if (layoutKey == key && newSeek == null) fraction * lineHeight else 0f
                     if (opened.document.length > 0) {
-                        // Apply the data set and the requested position in the SAME measure pass.
-                        // scrollToItem can otherwise measure/clamp against the previous window.
-                        list.requestScrollToItem(index, pixel.toInt())
+                        // Wait for the new item keys before scrolling. A pending remeasure
+                        // of the old window can otherwise consume the requested index.
+                        snapshotFlow { replacement.viewport(list) }.filterNotNull().first()
+                        list.scrollToItem(index, pixel.toInt())
                         val measured = snapshotFlow { replacement.viewport(list) }.filterNotNull().first()
                         anchor = measured.anchor
                         fraction = measured.fraction
@@ -212,32 +212,21 @@ import kotlinx.coroutines.flow.*
                         vm.position(anchor, key, fraction, complete)
                     }
             }
-            LaunchedEffect(engine) {
-                snapshotFlow {
-                    Triple(!loading && failure == null && opened.document.length > 0 &&
-                        window.blocks.lastOrNull()?.end == opened.document.length && window.viewport(list)?.atEnd == true,
-                        list.isScrollInProgress, forwardIntent)
-                }.collect { (complete, scrolling, advancing) ->
-                    if (!loading) vm.readingProgress(opened.token, complete)
-                    if (complete && !scrolling && advancing) {
-                        forwardIntent = false
-                        vm.position(anchor, layoutKey, fraction, true)
-                        vm.readingFinished(opened.token)
-                    }
-                }
-            }
             if (opened.document.length == 0L) Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                EmptyState("빈 문서입니다.", "파일에 표시할 본문이 없습니다.")
+                Column {
+                    EmptyState("빈 문서입니다.", "파일에 표시할 본문이 없습니다.")
+                    ReadingEndFooter(vm, opened.token)
+                }
             } else LazyColumn(
                 state = list,
                 modifier = Modifier.fillMaxSize().testTag("reader_body").nestedScroll(endScroll)
                     .observeReaderFlingGesture(flingGuard)
                     .semantics {
                         stateDescription = if (list.isScrollInProgress) "스크롤 중" else "정지"
-                        customActions = if (menu == MenuVisibility.TAP) listOf(CustomAccessibilityAction(if (chrome) "독서 메뉴 숨기기" else "독서 메뉴 표시") { chrome = !chrome; true }) else emptyList()
+                        customActions = if (menu == MenuVisibility.TAP) listOf(CustomAccessibilityAction(if (chrome) "독서 메뉴 숨기기" else "독서 메뉴 표시") { vm.readerChrome.value = !vm.readerChrome.value; true }) else emptyList()
                     }
-                    .onKeyEvent { if (it.type == KeyEventType.KeyUp && it.key == Key.Enter) { if (menu == MenuVisibility.TAP) chrome = !chrome; true } else false }
-                    .pointerInput(opened.token) { detectTapGestures(onTap = { if (menu == MenuVisibility.TAP) chrome = !chrome }, onLongPress = {}) },
+                    .onKeyEvent { if (it.type == KeyEventType.KeyUp && it.key == Key.Enter) { if (menu == MenuVisibility.TAP) vm.readerChrome.value = !vm.readerChrome.value; true } else false }
+                    .pointerInput(opened.token) { detectTapGestures(onTap = { if (menu == MenuVisibility.TAP) vm.readerChrome.value = !vm.readerChrome.value }, onLongPress = {}) },
                 contentPadding = PaddingValues(start = prefs.margin.dp, end = prefs.margin.dp,
                     top = (64f * density.fontScale.coerceAtLeast(1f)).dp, bottom = (84f * density.fontScale.coerceAtLeast(1f)).dp),
             ) {
@@ -246,6 +235,9 @@ import kotlinx.coroutines.flow.*
                         buildAnnotatedString { append(block.text); highlights[block.start]?.forEach { addStyle(SpanStyle(background = colors.soft, color = colors.ink), it.first, it.last + 1) } }
                     }
                     BasicText(annotated, Modifier.fillMaxWidth().testTag("text_${block.start}"), style = style.copy(color = colors.ink))
+                }
+                if (blocks.lastOrNull()?.end == opened.document.length) {
+                    item(key = window.footerKey) { ReadingEndFooter(vm, opened.token) }
                 }
             }
             AnimatedVisibility(chrome || menu == MenuVisibility.ALWAYS, Modifier.align(Alignment.TopCenter), enter = fadeIn(), exit = fadeOut()) {

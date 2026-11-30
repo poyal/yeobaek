@@ -38,7 +38,6 @@ class EpubReaderController(private val scope: CoroutineScope, private val dao: L
     val locator = MutableStateFlow<Locator?>(null)
     val marks = MutableStateFlow<List<EpubBookmark>>(emptyList())
     val search = MutableStateFlow(EpubSearchState())
-    val chrome = MutableStateFlow(true)
     val ready = MutableStateFlow(false)
     val navigation = MutableStateFlow(EpubNavigationState())
     val endActionHeight = MutableStateFlow(0)
@@ -62,7 +61,7 @@ class EpubReaderController(private val scope: CoroutineScope, private val dao: L
     fun restoring() { userNavigated = false }
     fun show(value: OpenEpub) {
         opened = value; locator.value = value.initial; revision = 0; sequence = 0; dirty = false
-        ready.value = false; chrome.value = true; completed.value = value.initialCompleted; userNavigated = false; returnLocation.value = null; pending.value = null
+        ready.value = false; completed.value = value.initialCompleted; userNavigated = false; returnLocation.value = null; pending.value = null
         marks.value = emptyList(); search.value = EpubSearchState(); searchOrigin = null
         navigation.value = EpubNavigationState(); endActionHeight.value = 0; startInsetHeight.value = 0
         marksJob = scope.launch { dao.epubBookmarks(value.book.id).collect { marks.value = it } }

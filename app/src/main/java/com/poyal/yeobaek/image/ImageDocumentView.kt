@@ -8,7 +8,6 @@ import android.view.*
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.OverScroller
 import com.poyal.yeobaek.pdf.PDF_INVERSION
-import com.poyal.yeobaek.ReadingEndSignal
 import com.poyal.yeobaek.ui.ReaderTouchGuard
 import com.poyal.yeobaek.image.ImageRaster.Preview
 import com.poyal.yeobaek.image.ImageRaster.Tile
@@ -85,7 +84,9 @@ class ImageDocumentView(context: Context) : View(context) {
     private val density = resources.displayMetrics.density
     private var topPad = 60f * density
     private var bottomPad = 76f * density
-    private val contentHeight get() = (height - topPad - bottomPad).coerceAtLeast(1f)
+    private val lastSpread get() = preferences.mode == ImageMode.PAGED && currentGroup.isNotEmpty() &&
+        currentGroup.last() == pages.lastIndex && (!split(focus) || segment != firstHalf())
+    private val contentHeight get() = (height - topPad - bottomPad - if (lastSpread) endActionHeight else 0).coerceAtLeast(1f)
     private var backgroundColor = Color.LTGRAY
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val inversion = ColorMatrixColorFilter(PDF_INVERSION)
@@ -114,8 +115,8 @@ class ImageDocumentView(context: Context) : View(context) {
         visibleGeometryReady && !touching && scroller.isFinished && !scales.isInProgress)
     var onReady: () -> Unit = {}
     var onPosition: (ImageLocator) -> Unit = {}
-    var onEndReached: () -> Unit = {}
-    private val endSignal = ReadingEndSignal()
+    var onEndActionTop: (Int?) -> Unit = {}
+    private var endActionHeight = 0
     private var touching = false
     var onTap: () -> Unit = {}
     var onFailure: (Int, String) -> Unit = { _, _ -> }
@@ -150,7 +151,6 @@ class ImageDocumentView(context: Context) : View(context) {
             if (!touchGuard.multiplePointers && !scales.isInProgress) {
                 unmeasuredPosition = null
                 if (preferences.mode == ImageMode.VERTICAL && abs(dy) > abs(dx)) {
-                    endSignal.advance(dy > 0)
                     scrollDirection = if (dy > 0) 1 else -1
                 }
                 scroll = (scroll + dy).coerceIn(0f, maxScroll())
@@ -173,7 +173,6 @@ class ImageDocumentView(context: Context) : View(context) {
         private var previousX = 0f
         private var previousY = 0f
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-            endSignal.cancel()
             pinched = true
             pinchResolution = ceil(zoom * 2) / 2
             previousX = detector.focusX
@@ -193,7 +192,6 @@ class ImageDocumentView(context: Context) : View(context) {
     })
     init { scales.isQuickScaleEnabled = false; isFocusable = true; importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES }
     fun open(value: ImageSource, initial: ImageLocator) {
-        endSignal.cancel()
         source = value; pages = value.pages.value; pending = initial.constrained(pages); zoom = pending!!.zoom; focus = pending!!.page
         layoutPages(); restore(); invalidate()
         scope.launch {
@@ -215,9 +213,19 @@ class ImageDocumentView(context: Context) : View(context) {
         if (relayout) { pending = position; layoutPages(); restore(); changed() }
         invalidate()
     }
-    fun setContentInsets(top: Int, bottom: Int) {
-        if (topPad == top.toFloat() && bottomPad == bottom.toFloat()) return
-        pending = locator(); topPad = top.toFloat(); bottomPad = bottom.toFloat(); layoutPages(); restore(); changed()
+    fun setContentInsets(top: Int, bottom: Int, actionHeight: Int = 0) {
+        if (topPad == top.toFloat() && bottomPad == bottom.toFloat() && endActionHeight == actionHeight) return
+        if (topPad == top.toFloat() && bottomPad == bottom.toFloat() && !lastSpread) {
+            endActionHeight = actionHeight
+            scroll = scroll.coerceAtMost(maxScroll())
+            invalidate()
+            return
+        }
+        pending = locator()
+        endActionHeight = actionHeight
+        topPad = top.toFloat()
+        bottomPad = bottom.toFloat()
+        layoutPages(); restore(); changed()
     }
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         if (pending == null) pending = locator()
@@ -275,8 +283,10 @@ class ImageDocumentView(context: Context) : View(context) {
             baseGroupWidth = group.sumOf { widths[it].toDouble() }.toFloat()
         }
     }
-    private fun maxScroll() = if (preferences.mode == ImageMode.VERTICAL && starts.isNotEmpty()) max((total - contentHeight).coerceAtLeast(0f), pageStart(starts.lastIndex))
+    private fun contentEndScroll() = if (preferences.mode == ImageMode.VERTICAL && starts.isNotEmpty()) max((total - contentHeight).coerceAtLeast(0f), pageStart(starts.lastIndex))
         else (total - contentHeight).coerceAtLeast(0f)
+    private fun maxScroll() = if (preferences.mode == ImageMode.VERTICAL)
+        max(contentEndScroll(), total + endActionHeight - contentHeight) else contentEndScroll()
     private fun slotAt(y: Float): Int {
         if (starts.isEmpty()) return focus
         var low = 0
@@ -325,20 +335,20 @@ class ImageDocumentView(context: Context) : View(context) {
         pending?.let { return it }
         unmeasuredPosition?.let { return it }
         if (widths.isEmpty() || pages.isEmpty()) return ImageLocator()
-        val slot = if (preferences.mode == ImageMode.VERTICAL) slotAt(scroll) else focus
+        val readingScroll = min(scroll, contentEndScroll())
+        val slot = if (preferences.mode == ImageMode.VERTICAL) slotAt(readingScroll) else focus
         val page = pageOf(slot)
         val half = halfOf(slot)
         val r = rect(slot)
         val c = crop(page, half)
         val savedHalf = if (half < 0 && page == focus && !pages[page].measured) segment else half
         return ImageLocator(page, pages[page].key, c.left + (-r.left / r.width()).coerceIn(0f, 1f) * c.width,
-            c.top + ((topPad - r.top) / r.height()).coerceIn(0f, 1f) * c.height, zoom,
-            if (preferences.mode == ImageMode.VERTICAL) scroll >= maxScroll() - 1 && (pages[page].measured || !splitEnabled())
+            c.top + ((topPad - r.top + readingScroll - scroll) / r.height()).coerceIn(0f, 1f) * c.height, zoom,
+            if (preferences.mode == ImageMode.VERTICAL) scroll >= contentEndScroll() - 1 && (pages[page].measured || !splitEnabled())
             else group().last() == pages.lastIndex && scroll >= maxScroll() - 1 && (!split(page) || segment != firstHalf()), savedHalf)
     }
-    fun move(value: ImageLocator, announceEnd: Boolean = true) {
+    fun move(value: ImageLocator) {
         if (pages.isEmpty()) return
-        endSignal.advance(announceEnd)
         scroller.forceFinished(true); pending = value.constrained(pages); zoom = pending!!.zoom; focus = pending!!.page
         layoutPages(); restore(); changed()
     }
@@ -347,11 +357,10 @@ class ImageDocumentView(context: Context) : View(context) {
         scrollDirection = if (delta > 0) 1 else -1
         if (preferences.mode == ImageMode.VERTICAL) {
             unmeasuredPosition = null
-            endSignal.advance(delta > 0)
             scroll = (scroll + contentHeight * delta).coerceIn(0f, maxScroll()); changed()
         } else {
             if (split(focus) && ((delta > 0 && segment == firstHalf()) || (delta < 0 && segment != firstHalf()))) {
-                move(ImageLocator(page = focus, segment = 1 - segment), announceEnd = false)
+                move(ImageLocator(page = focus, segment = 1 - segment))
                 return
             }
             val current = spreads.indexOfFirst { focus in it }
@@ -359,8 +368,8 @@ class ImageDocumentView(context: Context) : View(context) {
             if (target != current) {
                 // Preserve the entry side even when the destination's dimensions arrive after the turn.
                 val entryHalf = if (delta < 0 && splitEnabled()) 1 - firstHalf() else -1
-                move(ImageLocator(page = spreads[target].first(), segment = entryHalf), announceEnd = false)
-            } else { endSignal.advance(delta > 0); changed() }
+                move(ImageLocator(page = spreads[target].first(), segment = entryHalf))
+            } else changed()
         }
     }
     fun resetZoom() { scroller.forceFinished(true); scaleTo(1f, width / 2f, topPad + contentHeight / 2f) }
@@ -384,7 +393,6 @@ class ImageDocumentView(context: Context) : View(context) {
         return null
     }
     private fun scaleTo(value: Float, x: Float, y: Float, fromX: Float = x, fromY: Float = y) {
-        endSignal.cancel()
         if (widths.isEmpty()) return
         if (value == zoom && fromX == x && fromY == y) return
         unmeasuredPosition = null
@@ -415,6 +423,16 @@ class ImageDocumentView(context: Context) : View(context) {
         paint.color = Color.WHITE
         paint.colorFilter = if (preferences.inverted) inversion else null
 
+        // A zoomed spread can have an offscreen partner whose size still determines the visible page's placement.
+        val spreadReady = preferences.mode == ImageMode.VERTICAL || currentGroup.all { page ->
+            page in failures || (pages[page].measured && !needsAutoCrop(page))
+        }
+        if (!spreadReady) for (page in currentGroup) {
+            if (page in failures || (pages[page].measured && !needsAutoCrop(page))) continue
+            val preview = Preview(page)
+            val bitmap = cache.get(preview)
+            if (bitmap == null) requests.add(preview) else if (needsAutoCrop(page)) prepareCrop(page, bitmap)
+        }
         for (slot in indices) {
             val page = pageOf(slot)
             val area = rect(slot)
@@ -426,12 +444,14 @@ class ImageDocumentView(context: Context) : View(context) {
             val full = fullImageRect(area, c)
             val needsCrop = needsAutoCrop(page)
             val measured = pages[page].measured
-            if (!measured || needsCrop) geometryReady = false
-            val exact = if (measured) viewportTiles(page, full, viewport, c, resolution) else emptyList()
+            // Never stretch cached pixels into a provisional page, crop, or two-page spread.
+            val canPaint = measured && !needsCrop && spreadReady
+            if (!canPaint) geometryReady = false
+            val exact = if (canPaint) viewportTiles(page, full, viewport, c, resolution) else emptyList()
             val save = canvas.save()
             canvas.clipRect(viewport)
-            canvas.drawRect(viewport, paint)
-            val hasPixels = cache.draw(canvas, page, full, viewport, exact, paint)
+            if (canPaint) canvas.drawRect(viewport, paint)
+            val hasPixels = canPaint && cache.draw(canvas, page, full, viewport, exact, paint)
             canvas.restoreToCount(save)
             painted = painted || hasPixels
             if (page in failures) {
@@ -473,8 +493,14 @@ class ImageDocumentView(context: Context) : View(context) {
             }
         }
         schedule(doc, requests, prefetch)
-        if (endSignal.take(locator().completed, !touching && scroller.isFinished && !scales.isInProgress,
-                ready && complete && failedPage == null)) onEndReached()
+        val endTop = when {
+            !ready || !geometryReady || failedPage != null -> null
+            lastSpread -> (topPad + contentHeight).roundToInt()
+            preferences.mode == ImageMode.VERTICAL && pages.last().measured ->
+                (topPad + total - scroll).roundToInt().takeIf { it <= height - bottomPad + 1 }
+            else -> null
+        }
+        onEndActionTop(endTop)
     }
 
     private fun fullImageRect(area: RectF, crop: CropRect): RectF {
@@ -606,18 +632,27 @@ class ImageDocumentView(context: Context) : View(context) {
 
     private fun applyDeferred() {
         val idle = !touching && scroller.isFinished && !scales.isInProgress
-        if (!idle && (preferences.mode != ImageMode.VERTICAL || scales.isInProgress)) return
-        if (deferredPages == null && (!idle || deferredCrops.isEmpty())) return
+        if (scales.isInProgress || (deferredPages == null && deferredCrops.isEmpty())) return
         val position = locator()
+        // Keep the first already-drawn row in place when an earlier provisional row changes height.
+        val anchor = if (preferences.mode == ImageMode.VERTICAL && rowPages.isNotEmpty() &&
+            pending == null && unmeasuredPosition == null && !position.completed) {
+            (slotAt(scroll)..slotAt(scroll + height)).firstOrNull { slot ->
+                val page = pageOf(slot)
+                pages[page].measured && !needsAutoCrop(page)
+            }
+        } else null
+        val anchorPage = anchor?.let(::pageOf)
+        val anchorHalf = anchor?.let(::halfOf) ?: -1
+        val anchorOffset = anchor?.let { pageStart(it) - scroll } ?: 0f
         deferredPages?.let { pages = it }
         deferredPages = null
-        if (idle) {
-            autoCrops.putAll(deferredCrops)
-            deferredCrops.clear()
-        }
+        autoCrops.putAll(deferredCrops)
+        deferredCrops.clear()
         pending = position
         layoutPages()
         restore()
+        if (anchorPage != null) scroll = (pageStart(slotOf(anchorPage, anchorHalf)) - anchorOffset).coerceIn(0f, maxScroll())
         changed(reportImmediately = idle)
     }
     override fun computeScroll() {
@@ -647,7 +682,6 @@ class ImageDocumentView(context: Context) : View(context) {
         parent?.requestDisallowInterceptTouchEvent(true)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) touching = true
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) touching = false
-        if (event.actionMasked == MotionEvent.ACTION_CANCEL) endSignal.cancel()
         if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y; pinched = false }
         if (event.pointerCount > 1) pinched = true
         if (preferences.pinchZoom) scales.onTouchEvent(event); gestures.onTouchEvent(event)

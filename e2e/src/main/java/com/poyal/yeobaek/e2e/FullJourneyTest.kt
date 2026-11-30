@@ -1,5 +1,8 @@
 package com.poyal.yeobaek.e2e
 
+import android.content.ContentValues
+import android.net.Uri
+import android.provider.MediaStore
 import androidx.test.uiautomator.*
 import com.poyal.yeobaek.testing.JourneyDevice
 import org.junit.*
@@ -209,7 +212,7 @@ class FullJourneyTest {
         assertEquals(3, j.page("image"))
         j.click("image_move"); j.node("image_page_input").text = "24"; j.click("image_move_apply"); j.ready("image")
         assertTrue(j.node("image_page").text.contains("왼쪽"))
-        assertFalse("The first half is not the book end", j.exists("reading_end_dialog"))
+        assertFalse("The first half is not the book end", j.exists("reading_end_next"))
     }
 
     @Test fun S05_verticalSplitBookmarkAndProcessRestore(): Unit = j.step("S05-vertical-split") {
@@ -269,18 +272,90 @@ class FullJourneyTest {
 
     @Test fun S08_readingEndMovesAcrossFormatsOnceAndNeverWraps(): Unit = j.step("S08") {
         j.connect(); j.find("folder_Next").click(); j.open("01.txt", "reader")
-        j.swipe("reader", true)
-        j.node("reading_end_next"); j.click("reading_end_next"); j.ready("pdf")
-        if (!j.exists("reading_end_dialog")) j.swipe("pdf", true)
-        j.node("reading_end_next"); j.click("reading_end_next"); j.ready("image")
-        if (!j.exists("reading_end_dialog")) j.swipe("image", true)
-        j.node("reading_end_next"); j.click("reading_end_next"); j.ready("epub")
+        j.body("reader").click()
+        j.await("TXT menu stayed visible") { !j.exists("reader_footer") }
+        fun next(from: String, file: String, to: String) {
+            j.swipe(from, true)
+            j.await("Next filename $file") { j.node("reading_end_filename").text == file && j.node("reading_end_next").isEnabled }
+            j.click("reading_end_next")
+            j.body(to)
+            assertFalse("Menu reopened in $to", j.exists("${to}_footer"))
+        }
+        next("reader", "01b.txt", "reader")
+        next("reader", "02.pdf", "pdf")
+        next("pdf", "03.cbz", "image")
+        next("image", "04.epub", "epub")
+        j.chrome("epub"); j.ready("epub")
         j.click("epub_next")
         j.await("Fixed EPUB did not reach its second page") { j.node("epub_progress").text.startsWith("2 / 3") }
         j.click("epub_next")
-        j.node("reading_end_exit")
-        assertFalse(j.exists("reading_end_next"))
-        j.click("reading_end_exit"); j.node("folder_refresh")
+        j.node("reading_end_next")
+        j.text("마지막입니다")
+        assertFalse(j.node("reading_end_next").isEnabled)
+        j.device.pressBack(); j.node("folder_refresh")
+    }
+
+    private fun withNextFolder(check: (String, (String, ByteArray) -> Uri) -> Unit) {
+        val folder = "YeobaekNext-${java.util.UUID.randomUUID()}"
+        val resolver = j.instrumentation.context.contentResolver
+        val files = mutableListOf<Uri>()
+        try {
+            check(folder) { name, bytes ->
+                val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/$folder")
+                }))
+                files.add(uri)
+                requireNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
+                uri
+            }
+        } finally {
+            files.forEach { resolver.delete(it, null, null) }
+            j.shell("rmdir /sdcard/Download/$folder")
+        }
+    }
+
+    @Test fun S08_changedSiblingsCanBeRecoveredWithoutClosingTheReader(): Unit = j.step("S08-changed-siblings") {
+        withNextFolder { folder, write ->
+            write("01.txt", "first".toByteArray())
+            val second = write("02.txt", "second".toByteArray())
+            j.connect(folder); j.open("01.txt", "reader")
+            j.text("02.txt")
+            j.instrumentation.context.contentResolver.delete(second, null, null)
+            j.click("reading_end_next")
+            j.click("error_close")
+            j.text("다시 시도")
+            j.click("reading_end_next")
+            j.text("마지막입니다")
+            assertFalse(j.node("reading_end_next").isEnabled)
+
+            j.device.pressHome()
+            write("03.txt", "replacement".toByteArray())
+            write("04.txt", "fourth".toByteArray())
+            j.shell("am start -W -n ${j.pkg}/com.poyal.yeobaek.MainActivity")
+            j.text("03.txt")
+            val button = j.node("reading_end_next").visibleBounds
+            repeat(2) { j.device.click(button.centerX(), button.centerY()) }
+            j.ready("reader")
+            j.await("Two taps must open only the displayed book") { j.node("reading_end_filename").text == "04.txt" }
+            j.text("replacement")
+        }
+    }
+
+    @Test fun S08_encodingRecoveryPreviewsAndOpensTheNextFile(): Unit = j.step("S08-next-encoding") {
+        withNextFolder { folder, write ->
+            val sample = "SECOND FILE"
+            write("01.txt", "FIRST FILE".toByteArray())
+            write("02.txt", sample.toByteArray(Charsets.UTF_16LE))
+            j.connect(folder); j.open("01.txt", "reader")
+            j.text("02.txt"); j.click("reading_end_next")
+            j.click("error_encoding"); j.click("encoding_UTF-16LE")
+            j.text(sample); j.click("encoding_apply")
+            j.ready("reader"); j.text(sample)
+            j.text("마지막입니다")
+            j.close("reader"); j.open("01.txt", "reader"); j.text("FIRST FILE")
+        }
     }
 
     @Test fun S09_scrollingQuickSettingsWhileOpeningDoesNotDismissIt(): Unit = j.step("S09-opening-scroll") {

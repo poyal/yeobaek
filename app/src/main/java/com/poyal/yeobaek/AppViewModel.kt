@@ -27,6 +27,7 @@ data class UiState(
     val epubReader: OpenEpub? = null, val changedEpub: OpenEpub? = null, val epubSettingsOrigin: String? = null,
     val reader: OpenBook? = null, val preparing: String? = null, val error: String? = null,
     val failedEntry: DocumentEntry? = null, val resume: Book? = null, val sheet: String? = null,
+    val encodingTarget: DocumentEntry? = null,
     val info: DocumentEntry? = null, val changed: ChangedBook? = null,
     val missingBook: Book? = null,
     val readingEnd: ReadingEnd? = null,
@@ -46,6 +47,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val container = application as YeobaekApplication
     val prefs = container.preferences
     val thumbnails = FolderThumbnails(application)
+    val readerChrome = MutableStateFlow(true)
     val scrollDiagnostics = container.scrollDiagnostics
     val updates = container.updates
     private val dao = container.database.library()
@@ -195,7 +197,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private var entryRequest = 0L
     private var openTrace: Int? = null
     private var readingEndJob: Job? = null
-    private var announcedEnd: String? = null
     private fun endOpenTrace() { openTrace?.let { android.os.Trace.endAsyncSection("OpenText", it) }; openTrace = null }
 
     init {
@@ -251,9 +252,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun closeTxtSettings() {
         _ui.update { it.copy(screen = it.txtSettingsOrigin ?: "settings", txtSettingsOrigin = null) }
     }
-    fun sheet(value: String?) {
+    fun sheet(value: String?, encodingTarget: DocumentEntry? = null) {
         if (value == "search" && searchOrigin == null) searchOrigin = latest?.offset ?: 0
-        _ui.update { it.copy(sheet = value) }
+        _ui.update { state ->
+            val target = if (value == "encoding") encodingTarget ?: state.reader?.book?.let {
+                DocumentEntry("", it.uri, it.name, false, null, null, "text/plain")
+            } ?: state.failedEntry else null
+            state.copy(sheet = value, encodingTarget = target)
+        }
     }
     fun showAll() { _ui.update { it.copy(showAll = !it.showAll) } }
     fun clearError() { _ui.update { it.copy(error = null) } }
@@ -468,7 +474,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         } else open(entry, existing = book)
     }
     fun open(entry: DocumentEntry, override: String? = null, existing: Book? = null) {
-        dismissReadingEnd()
+        if (!ui.value.hasReader) readerChrome.value = true
         if (entry.epub && !entry.directory) { openEpub(entry, existing); return }
         if (entry.directory || entry.image || entry.archive || existing?.format == "IMAGE_FOLDER") { openImages(entry, existing); return }
         ++entryRequest
@@ -632,6 +638,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
     private suspend fun showReader(opened: OpenBook) {
         associateFolder(opened.book)
+        flushPosition()
         epubReader.close(); pdfReader.close(); imageReader.close()
         activeSession = 0; sequence = 0; latest = opened.initial; dirty = false; searchOrigin = null
         _locator.value = opened.initial?.offset ?: 0
@@ -662,7 +669,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun position(offset: Long, layout: String, fraction: Float, completed: Boolean) {
         val reader = ui.value.reader ?: return
-        readingProgress(reader.token, completed)
         val at = offset.coerceIn(0, reader.document.length)
         latest = ReadingPosition(reader.book.id, reader.document.version, at, layoutKey = layout, fraction = fraction, completed = completed)
         _locator.value = at
@@ -695,25 +701,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun background() = action { flushPosition() }
     fun closeReader() = action {
         settingsScope.value = SettingsScope.COMMON
-        dismissReadingEnd(); announcedEnd = null
+        dismissReadingEnd()
         cancelOpen(); cancelSearch(); idleSave?.cancel()
         flushPosition(); epubReader.close(); pdfReader.close(); imageReader.close(); dao.consumeCandidate(); activeSession = 0; marksJob?.cancel()
         _ui.update { it.copy(reader = null, imageReader = null, pdfReader = null, epubReader = null, sheet = null, searchResult = null, searchHits = emptyList(), searchQuery = "") }
         latest = null; searchOrigin = null; _seek.value = null
     }
     private fun readerToken() = ui.value.reader?.token ?: ui.value.pdfReader?.token ?: ui.value.imageReader?.token ?: ui.value.epubReader?.token
-    fun readingProgress(token: String, completed: Boolean) {
-        if (readerToken() != token || completed) return
-        if (announcedEnd == token) announcedEnd = null
-        if (ui.value.readingEnd?.token == token) dismissReadingEnd()
-    }
-    fun readingFinished(token: String) {
-        if (readerToken() != token || announcedEnd == token || ui.value.preparing != null) return
+    fun loadReadingEnd(token: String) {
+        if (readerToken() != token) return
+        val previous = ui.value.readingEnd
+        if (previous?.token == token && (previous.loading || previous.opening)) return
         val book = currentBook ?: return
         val knownPath = ui.value.path
-        announcedEnd = token
         readingEndJob?.cancel()
-        _ui.update { it.copy(readingEnd = ReadingEnd(token)) }
+        _ui.update { it.copy(readingEnd = previous?.takeIf { end -> end.token == token }?.copy(loading = true) ?: ReadingEnd(token)) }
         readingEndJob = viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
@@ -732,19 +734,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (readerToken() == token) _ui.update { if (it.readingEnd?.token == token) it.copy(readingEnd = result) else it }
         }
     }
-    fun dismissReadingEnd() { readingEndJob?.cancel(); _ui.update { it.copy(readingEnd = null) } }
-    fun readNext() {
-        val end = ui.value.readingEnd ?: return
+    private fun dismissReadingEnd() { readingEndJob?.cancel(); _ui.update { it.copy(readingEnd = null) } }
+    fun readNext(token: String, encoding: String? = null) {
+        val before = ui.value
+        val end = before.readingEnd ?: return
         val next = end.next ?: return
-        if (end.loading || readerToken() != end.token) return
-        _ui.update { it.copy(path = end.path, entries = end.entries, screen = "folder", folderError = null) }
-        open(next)
-    }
-    fun exitReadingEnd() {
-        ui.value.readingEnd?.takeIf { it.path.isNotEmpty() }?.let { end ->
-            _ui.update { it.copy(path = end.path, entries = end.entries, folderError = null) }
+        if (end.token != token || readerToken() != token || end.loading || end.opening || (end.error != null && encoding == null)) return
+        _ui.update { it.copy(readingEnd = end.copy(opening = true, error = null), path = end.path, entries = end.entries,
+            screen = "folder", folderError = null) }
+        if (ui.value.epubReader?.token == token) epubReader.finish()
+        open(next, encoding)
+        openJob?.invokeOnCompletion { cause ->
+            _ui.update { state ->
+                if (state.readingEnd?.token != token) state
+                else if (readerToken() != token) state.copy(readingEnd = null)
+                else if (state.error != null || cause is CancellationException) {
+                    val action = if (state.error == null) end else end.copy(error = "다음 파일을 열지 못했어요. 폴더 목록을 다시 확인해 주세요.")
+                    state.copy(readingEnd = action, path = before.path, entries = before.entries, screen = before.screen, folderError = before.folderError)
+                } else state.copy(readingEnd = end)
+            }
         }
-        dismissReadingEnd(); screen("folder"); closeReader()
     }
     fun seek(offset: Long) { _seek.value = SeekRequest(offset) }
     fun seekPercent(percent: Float) {
@@ -830,15 +839,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun returnFromSearch() {
         searchOrigin?.let(::seek); searchOrigin = null; cancelSearch(); _ui.update { it.copy(sheet = null, searchQuery = "") }
     }
-    fun retryEncoding(encoding: String) {
-        val reader = ui.value.reader
-        val entry = if (reader != null) DocumentEntry("", reader.book.uri, reader.book.name, false, null, null, "text/plain") else ui.value.failedEntry
-        if (entry != null) open(entry, encoding, reader?.book)
+    fun retryEncoding(entry: DocumentEntry, encoding: String) {
+        val state = ui.value
+        if (state.encodingTarget != entry) return
+        val end = state.readingEnd
+        if (end?.error != null && end.next?.uri == entry.uri && end.token == readerToken()) readNext(end.token, encoding)
+        else open(entry, encoding, state.reader?.book?.takeIf { it.uri == entry.uri })
     }
     override fun onCleared() { epubReader.dispose(); ui.value.changedEpub?.document?.close(); pdfEngine.dispose(); imageReader.opened?.source?.close(); ui.value.changedImages?.source?.close(); super.onCleared() }
-    suspend fun encodingPreview(encoding: String): String = withContext(Dispatchers.IO) {
-        val uri = ui.value.reader?.book?.uri ?: ui.value.failedEntry?.uri ?: return@withContext ""
-        folders.open(uri).use { input ->
+    suspend fun encodingPreview(entry: DocumentEntry, encoding: String): String = withContext(Dispatchers.IO) {
+        folders.open(entry.uri).use { input ->
             val reader = java.io.InputStreamReader(input, java.nio.charset.Charset.forName(encoding))
             val chars = CharArray(240); val n = reader.read(chars)
             if (n < 0) "빈 문서입니다." else String(chars, 0, n).removePrefix("\uFEFF")

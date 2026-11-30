@@ -11,6 +11,7 @@ data class EpubNavigationState(
     val canGoNext: Boolean = false,
     val moving: Boolean = false,
     val atEnd: Boolean = false,
+    val horizontalViewport: Boolean = false,
     /** Top of the native end action, relative to the WebView's viewport height. */
     val endActionTop: Float? = null,
     val outlineIndex: Int = -1,

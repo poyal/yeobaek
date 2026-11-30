@@ -31,7 +31,6 @@ class StabilityJourneyTest {
         var turns = 0; var nextSample = 60_000L
         while (SystemClock.elapsedRealtime() - start < duration) {
             j.swipe(kind, turns++ % 8 < 4)
-            if (j.exists("reading_end_dialog")) j.device.pressBack()
             if (turns % 20 == 0) {
                 assertEquals("Unexpected app process replacement", pid, j.shell("pidof ${j.pkg}"))
                 assertFalse(j.exists("error_close") || j.exists("layout_retry") || j.exists("image_retry"))
@@ -45,7 +44,6 @@ class StabilityJourneyTest {
         repeat(repetitions) { index ->
             val opened = SystemClock.elapsedRealtime()
             j.open(file, kind); j.swipe(kind, index % 2 == 0)
-            if (j.exists("reading_end_dialog")) j.device.pressBack()
             File(out, "$kind-reopen.ndjson").appendText(JSONObject().put("iteration", index + 1)
                 .put("open_and_gesture_ms", SystemClock.elapsedRealtime() - opened).toString() + "\n")
             j.close(kind)

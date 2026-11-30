@@ -86,7 +86,7 @@
                 ? Math.abs(e.scrollLeft) + e.clientWidth >= e.scrollWidth - 2
                 : e.scrollTop + e.clientHeight >= e.scrollHeight - 2;
         }
-        const value = JSON.stringify({ atEnd, top, outlineIndex: selected });
+        const value = JSON.stringify({ atEnd, top, horizontal, outlineIndex: selected });
         if (value !== last) {
             last = value;
             YeobaekNavigation.report(value);

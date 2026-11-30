@@ -8,7 +8,6 @@ import android.view.*
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.OverScroller
 import com.poyal.yeobaek.data.*
-import com.poyal.yeobaek.ReadingEndSignal
 import com.poyal.yeobaek.ui.ReaderTouchGuard
 import kotlinx.coroutines.*
 import kotlin.math.*
@@ -51,9 +50,8 @@ class PdfDocumentView(context: Context) : View(context) {
         cache.size(), cache.maxSize(), jobs.size, renderedTiles, failed.size, scroller.isFinished && !scaleDetector.isInProgress)
     var onReady: () -> Unit = {}
     var onPosition: (PdfLocator) -> Unit = {}
-    var onEndReached: () -> Unit = {}
-    private val endSignal = ReadingEndSignal()
-    private var touching = false
+    var onEndActionTop: (Int?) -> Unit = {}
+    private var endActionHeight = 0
     var onTap: () -> Unit = {}
     var onFailure: (String) -> Unit = {}
     var onSelection: (Int, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> }
@@ -88,7 +86,6 @@ class PdfDocumentView(context: Context) : View(context) {
         }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (!touchGuard.multiplePointers && !scaleDetector.isInProgress && selecting == null) {
-                if (abs(dy) > abs(dx)) endSignal.advance(dy > 0)
                 scroll = (scroll + dy).coerceIn(0f, maxScroll())
                 val page = pageAt(scroll)
                 val overflow = ((widths.getOrNull(page) ?: 0f) - width).coerceAtLeast(0f)
@@ -104,12 +101,11 @@ class PdfDocumentView(context: Context) : View(context) {
         }
         override fun onLongPress(e: MotionEvent) {
             touchGuard.reject()
-            endSignal.cancel()
             hit(e.x, e.y)?.let { point -> selecting = point; onSelection(point.first, point.second, point.third, point.second, point.third) }
         }
     })
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean { endSignal.cancel(); selecting = null; onClearSelection(); return true }
+        override fun onScaleBegin(detector: ScaleGestureDetector): Boolean { selecting = null; onClearSelection(); return true }
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             scaleTo((zoom * detector.scaleFactor).coerceIn(1f, 5f), detector.focusX, detector.focusY); return true
         }
@@ -119,7 +115,6 @@ class PdfDocumentView(context: Context) : View(context) {
         if (document === doc) return
         jobs.values.forEach { it.cancel() }; jobs.clear(); cache.evictAll(); failed.clear()
         document = doc; ready = false; pendingLocator = initial; zoom = initial.zoom.coerceIn(1f, 5f)
-        endSignal.cancel()
         layoutPages(); restorePending(); invalidate()
     }
     fun configure(value: PdfPreferences, background: Int) {
@@ -130,14 +125,18 @@ class PdfDocumentView(context: Context) : View(context) {
         if (relayout) { pendingLocator = current; layoutPages(); restorePending() }
         invalidate()
     }
-    fun setContentInsets(top: Int, bottom: Int) {
+    fun setContentInsets(top: Int, bottom: Int, actionHeight: Int = 0) {
+        if (endActionHeight != actionHeight) {
+            endActionHeight = actionHeight
+            scroll = scroll.coerceAtMost(maxScroll())
+            invalidate()
+        }
         if (topPad == top.toFloat() && bottomPad == bottom.toFloat()) return
         if (pendingLocator == null && starts.isNotEmpty()) pendingLocator = locator()
         topPad = top.toFloat(); bottomPad = bottom.toFloat()
         layoutPages(); restorePending(); invalidate()
     }
     fun move(value: PdfLocator) {
-        endSignal.advance(true)
         scroller.forceFinished(true); pendingLocator = value; zoom = value.zoom.coerceIn(1f, 5f)
         layoutPages(); restorePending(); changed()
     }
@@ -170,7 +169,8 @@ class PdfDocumentView(context: Context) : View(context) {
         if (pendingLocator == null && starts.isNotEmpty()) pendingLocator = locator()
         layoutPages(); restorePending()
     }
-    private fun maxScroll() = max((total - contentHeight).coerceAtLeast(0f), starts.lastOrNull() ?: 0f)
+    private fun contentEndScroll() = max((total - contentHeight).coerceAtLeast(0f), starts.lastOrNull() ?: 0f)
+    private fun maxScroll() = max(contentEndScroll(), total + endActionHeight - contentHeight)
     private fun pageAt(y: Float): Int {
         if (starts.isEmpty()) return 0
         val found = starts.binarySearch(y)
@@ -179,9 +179,10 @@ class PdfDocumentView(context: Context) : View(context) {
     private fun left(page: Int) = if (widths[page] <= width) (width - widths[page]) / 2 else -pan * (widths[page] - width)
     fun locator(): PdfLocator {
         if (starts.isEmpty()) return pendingLocator ?: PdfLocator()
-        val page = pageAt(scroll)
-        return PdfLocator(page, (-left(page) / widths[page]).coerceAtLeast(0f), ((scroll - starts[page]) / heights[page]).coerceIn(0f, 1f), zoom,
-            total <= contentHeight || scroll >= maxScroll() - 1)
+        val readingScroll = min(scroll, contentEndScroll())
+        val page = pageAt(readingScroll)
+        return PdfLocator(page, (-left(page) / widths[page]).coerceAtLeast(0f), ((readingScroll - starts[page]) / heights[page]).coerceIn(0f, 1f), zoom,
+            total <= contentHeight || scroll >= contentEndScroll() - 1)
     }
     private fun changed() {
         visibleTiles = emptySet()
@@ -197,7 +198,6 @@ class PdfDocumentView(context: Context) : View(context) {
         return if (nx in 0f..1f && ny in 0f..1f) Triple(page, nx, ny) else null
     }
     private fun scaleTo(value: Float, x: Float, y: Float) {
-        endSignal.cancel()
         if (starts.isEmpty()) return
         val point = hit(x, y) ?: Triple(pageAt(scroll), .5f, 0f)
         zoom = value; layoutPages()
@@ -278,10 +278,8 @@ class PdfDocumentView(context: Context) : View(context) {
                 finally { if (jobs[tile] == coroutineContext[Job]) jobs.remove(tile) }
             }
         }
-        if (endSignal.take(locator().completed, !touching && scroller.isFinished && !scaleDetector.isInProgress,
-                ready && visibleTiles.isNotEmpty() && visibleTiles.all { cache.get(it) != null })) {
-            if (!disposed) onEndReached()
-        }
+        val endTop = (topPad + total - scroll).roundToInt()
+        onEndActionTop(endTop.takeIf { ready && doc.pages.lastIndex !in failed && it <= height - bottomPad + 1 })
     }
     override fun computeScroll() {
         if (scroller.computeScrollOffset()) { scroll = scroller.currY.toFloat(); changed(); postInvalidateOnAnimation() }
@@ -298,9 +296,6 @@ class PdfDocumentView(context: Context) : View(context) {
         }
         if (event.pointerCount > 1) touchGuard.multiple()
         parent?.requestDisallowInterceptTouchEvent(true)
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) touching = true
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) touching = false
-        if (event.actionMasked == MotionEvent.ACTION_CANCEL) endSignal.cancel()
         if (settings.pinchZoom) scaleDetector.onTouchEvent(event)
         gestures.onTouchEvent(event)
         val anchor = selecting
@@ -324,7 +319,6 @@ class PdfDocumentView(context: Context) : View(context) {
     }
     override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
         if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
-            endSignal.advance(action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
             scroll = (scroll + contentHeight * if (action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) 1 else -1).coerceIn(0f, maxScroll()); changed(); return true
         }
         return super.performAccessibilityAction(action, arguments)

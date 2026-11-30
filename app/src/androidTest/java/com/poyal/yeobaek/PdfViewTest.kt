@@ -17,7 +17,7 @@ import java.io.File
 
 class PdfViewTest {
     @get:Rule val compose = createComposeRule()
-    @Test fun restoredEndDoesNotPromptUntilAdvanceAndSeekWaitsForRenderedEnd() = runBlocking {
+    @Test fun restoredEndHasInlineActionAndFooterKeepsTheLastReadingPosition() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val file = File(context.cacheDir, "pdf-end-test.pdf")
@@ -25,19 +25,22 @@ class PdfViewTest {
         val engine = PdfEngine(context)
         val doc = engine.open(file)
         lateinit var view: PdfDocumentView
-        var ends = 0
+        var endTop: Int? = null
         try {
             compose.setContent { AndroidView(factory = { ctx -> PdfDocumentView(ctx).also {
-                view = it; it.onEndReached = { ends++ }; it.open(doc, PdfLocator(doc.pages.lastIndex, completed = true))
+                view = it; it.onEndActionTop = { top -> endTop = top }; it.setContentInsets(0, 0, 100); it.open(doc, PdfLocator(doc.pages.lastIndex, completed = true))
             } }, modifier = Modifier.fillMaxSize()) }
             compose.waitUntil(20_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible } }
             compose.runOnIdle {
-                assertEquals(0, ends)
+                assertNotNull(endTop)
+                val saved = view.locator()
                 view.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD, null)
+                assertEquals(saved, view.locator())
+                view.move(PdfLocator())
             }
-            compose.waitUntil(20_000) { ends == 1 }
-            compose.runOnIdle { view.move(PdfLocator()); view.move(PdfLocator(doc.pages.lastIndex, completed = true)) }
-            compose.waitUntil(20_000) { ends == 2 }
+            compose.waitUntil(20_000) { endTop == null }
+            compose.runOnIdle { view.move(PdfLocator(doc.pages.lastIndex, completed = true)) }
+            compose.waitUntil(20_000) { endTop != null && view.renderStatus().let { it.visible > 0 && it.complete == it.visible } }
             compose.runOnIdle {
                 assertTrue(view.locator().completed)
                 assertEquals(view.renderStatus().visible, view.renderStatus().complete)

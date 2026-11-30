@@ -49,6 +49,7 @@ def generate(out):
         shutil.copyfile(ROOT / 'app/src/androidTest/assets/pdf' / name, folder / name)
     next_folder = out / 'Next'; next_folder.mkdir(exist_ok=True)
     (next_folder / '01.txt').write_text('FIRST BOOK\nLAST LINE\n', encoding='utf-8')
+    (next_folder / '01b.txt').write_text('SECOND BOOK\nLAST LINE\n', encoding='utf-8')
     pdf(next_folder / '02.pdf', 1)
     with zipfile.ZipFile(next_folder / '03.cbz', 'w') as z:
         z.writestr(zipfile.ZipInfo('1.png', (2020, 1, 1, 0, 0, 0)), pages[0][1])

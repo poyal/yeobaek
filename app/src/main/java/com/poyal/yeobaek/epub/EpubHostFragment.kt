@@ -197,7 +197,7 @@ class EpubHostFragment : Fragment(), EpubRenderer {
         navigator = native
         childFragmentManager.beginTransaction().replace(R.id.epub_navigator_container, native, "epub_native").commitNow()
         native.addInputListener(object : InputListener {
-            override fun onTap(event: TapEvent): Boolean { if (vm.epub.value.menuVisibility == MenuVisibility.TAP) vm.epubReader.chrome.value = !vm.epubReader.chrome.value; return true }
+            override fun onTap(event: TapEvent): Boolean { if (vm.epub.value.menuVisibility == MenuVisibility.TAP) vm.readerChrome.value = !vm.readerChrome.value; return true }
         })
         locationJob = viewLifecycleOwner.lifecycleScope.launch {
             native.currentLocator.collectLatest { at ->
@@ -205,11 +205,10 @@ class EpubHostFragment : Fragment(), EpubRenderer {
                     updateNavigation(native)
                     if (configuredHref?.let { sameEpubResource(it, at.href) } != true) configureNavigation(native, generation)
                     vm.epubReader.position(at)
-                    vm.readingProgress(opened.token, vm.epubReader.completed.value)
                     if (vm.epubReader.userNavigated) {
                         delay(300)
                         if (active() && generation == renderGeneration && atEnd(opened, native)) {
-                            vm.epubReader.finish(); vm.readingFinished(opened.token)
+                            vm.epubReader.finish()
                         }
                     }
                 }
@@ -229,6 +228,7 @@ class EpubHostFragment : Fragment(), EpubRenderer {
             canGoNext = index < document.publication.readingOrder.lastIndex || (!scroll && !document.fixed && page < pageCount - 1),
             moving = expectedHref != null,
             atEnd = if (same) old.atEnd else false,
+            horizontalViewport = same && old.horizontalViewport,
             endActionTop = if (same) old.endActionTop else null,
             outlineIndex = if (same && old.outlineIndex >= 0) old.outlineIndex else epubOutlineIndex(document.outline, at.href),
         )
@@ -281,7 +281,8 @@ class EpubHostFragment : Fragment(), EpubRenderer {
         val outlineIndex = sample.optInt("outlineIndex", -1).takeIf { index ->
             index in document.outline.indices && sameEpubResource(document.outline[index].link.url(), href)
         } ?: epubOutlineIndex(document.outline, href)
-        vm.epubReader.navigation.update { it.copy(atEnd = sample.optBoolean("atEnd"), endActionTop = top, outlineIndex = outlineIndex) }
+        vm.epubReader.navigation.update { it.copy(atEnd = sample.optBoolean("atEnd"),
+            horizontalViewport = sample.optBoolean("horizontal"), endActionTop = top, outlineIndex = outlineIndex) }
         if (loaded && expectedHref == null) vm.epubReader.pending.value?.let {
             if (move(it)) vm.epubReader.pending.compareAndSet(it, null)
         }
@@ -375,13 +376,13 @@ class EpubHostFragment : Fragment(), EpubRenderer {
                 return moved
             }
             if (forward && last) viewLifecycleOwner.lifecycleScope.launch {
-                if (atEnd(opened, native)) { vm.epubReader.finish(); vm.readingFinished(opened.token) }
+                if (atEnd(opened, native)) { vm.epubReader.finish() }
             }
             return false
         }
         val moved = if (forward) native.goForward() else native.goBackward()
         if (forward && last && !moved && (document.fixed || page >= pageCount - 1)) {
-            vm.epubReader.finish(); vm.readingFinished(opened.token)
+            vm.epubReader.finish()
         }
         return moved
     }

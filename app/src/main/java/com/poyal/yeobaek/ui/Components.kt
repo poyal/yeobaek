@@ -28,9 +28,14 @@ import com.poyal.yeobaek.R
 @Composable fun Small(text: String, modifier: Modifier = Modifier) { Text(text, modifier, color = LocalPaper.current.muted, fontSize = 12.sp, lineHeight = 20.sp) }
 @Composable fun Heading(text: String, modifier: Modifier = Modifier) { Text(text, modifier, fontFamily = Serif, fontSize = 27.sp, lineHeight = 40.sp, color = LocalPaper.current.ink) }
 @Composable fun PaperButton(text: String, tag: String, modifier: Modifier = Modifier, outlined: Boolean = false, enabled: Boolean = true, destructive: Boolean = false, onClick: () -> Unit) {
+    PaperButton(tag, modifier, outlined, enabled, destructive, onClick) {
+        Text(text, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center)
+    }
+}
+@Composable internal fun PaperButton(tag: String, modifier: Modifier, outlined: Boolean = false, enabled: Boolean = true,
+    destructive: Boolean = false, onClick: () -> Unit, label: @Composable RowScope.() -> Unit) {
     val p = LocalPaper.current
     val accent = if (destructive) p.danger else p.accent
-    val label: @Composable RowScope.() -> Unit = { Text(text, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center) }
     val buttonModifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).testTag(tag)
     val padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
     if (outlined) OutlinedButton(onClick, buttonModifier, enabled = enabled, shape = RoundedCornerShape(8.dp),

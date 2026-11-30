@@ -6,7 +6,7 @@ import java.util.zip.ZipOutputStream
 
 /** Small original books, generated locally; no third-party book content. */
 internal object EpubFixtures {
-    fun write(file: File, fixed: Boolean = false, epub2: Boolean = false, chapters: Int = 3, paragraphs: Int = 60, encryption: String? = null, nestedOutline: Boolean = false): File {
+    fun write(file: File, fixed: Boolean = false, epub2: Boolean = false, chapters: Int = 3, paragraphs: Int = 60, encryption: String? = null, nestedOutline: Boolean = false, vertical: Boolean = false): File {
         ZipOutputStream(file.outputStream()).use { zip ->
             fun entry(name: String, text: String) { zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray(Charsets.UTF_8)); zip.closeEntry() }
             entry("mimetype", "application/epub+zip")
@@ -23,7 +23,8 @@ internal object EpubFixtures {
             for (chapter in 1..chapters) {
                 val body = if (fixed) """<svg xmlns="http://www.w3.org/2000/svg" width="600" height="800"><rect width="600" height="800" fill="#eee8dc"/><circle cx="300" cy="300" r="150" fill="#617255"/><text x="40" y="550" font-size="28">${chapter}쪽 · 여백의 그림책</text></svg><p id="p1">고정 지면 검색구절 $chapter</p>"""
                     else "<h1 id=\"heading\">${chapter}장 · 여백</h1>" + (1..paragraphs).joinToString("") { "<p id=\"p$it\">${chapter}장 ${it}번째 문단. 검색구절 여백의 독서는 문장을 천천히 따라갑니다. 한글과 English text, 숫자 123을 함께 읽습니다. 다음 문장도 같은 위치에서 이어집니다.</p>" } + "<p><a href=\"chapter${if (chapter == chapters) 1 else chapter + 1}.xhtml#p1\">각주로 이동</a></p>"
-                entry("EPUB/chapter$chapter.xhtml", """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${chapter}장</title>${if (fixed) "<meta name=\"viewport\" content=\"width=600,height=800\"/>" else ""}<style>body { ${if (fixed) "margin:0;width:600px;height:800px;" else "font-family:serif;"} } p { line-height:1.8; }</style></head><body>$body</body></html>""")
+                val writingMode = if (vertical) "html, body { writing-mode: vertical-rl !important; }" else ""
+                entry("EPUB/chapter$chapter.xhtml", """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>${chapter}장</title>${if (fixed) "<meta name=\"viewport\" content=\"width=600,height=800\"/>" else ""}<style>$writingMode body { ${if (fixed) "margin:0;width:600px;height:800px;" else "font-family:serif;"} } p { line-height:1.8; }</style></head><body>$body</body></html>""")
             }
         }
         return file

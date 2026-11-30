@@ -41,7 +41,6 @@ class RecoveryFormatsJourneyTest {
             j.find("file_03-book.pdf").click(); j.text("PDF가 변경되었어요"); j.text("취소").click()
             assertFalse(j.exists("pdf_footer"))
             j.find("file_03-book.pdf").click(); j.text("PDF가 변경되었어요"); j.text("처음부터").click(); j.ready("pdf")
-            if (j.exists("reading_end_dialog")) j.device.pressBack()
             assertEquals(1, j.page("pdf")); j.click("pdf_bookmarks"); j.node("pdf_bookmark_delete")
             assertTrue(j.device.hasObject(androidx.test.uiautomator.By.textContains("변경 전")))
         } finally { j.shell("cp $source.qa-original $source"); j.shell("rm $source.qa-original") }

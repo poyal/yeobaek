@@ -196,7 +196,7 @@ class ImageViewTest {
             }
             compose.runOnIdle {
                 view.configure(prefs.copy(cropMode = CropMode.AUTO), android.graphics.Color.WHITE)
-                view.move(ImageLocator(segment = 0), announceEnd = false)
+                view.move(ImageLocator(segment = 0))
             }
             compose.waitUntil(20_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible && it.settled } }
             compose.runOnIdle {
@@ -216,49 +216,46 @@ class ImageViewTest {
         var ended = false
         try {
             compose.setContent { AndroidView(factory = { ctx -> ImageDocumentView(ctx).also {
-                view = it; it.onEndReached = { ended = true }
+                view = it; it.onEndActionTop = { top -> ended = top != null }
                 it.configure(ImagePreferences(verticalFit = ImageFit.PAGE, spacing = 96f), android.graphics.Color.WHITE)
                 it.open(source, ImageLocator(source.pages.value.lastIndex, completed = true))
             } }, modifier = Modifier.fillMaxSize()) }
             compose.waitUntil(20_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible } }
             compose.runOnIdle {
-                assertFalse(ended)
+                assertTrue(ended)
                 assertFalse(source.pages.value[source.pages.value.lastIndex - 1].measured)
                 view.turn(1)
             }
             compose.waitUntil(20_000) { ended }
         } finally { compose.runOnIdle { view.dispose() }; source.close(); directory.deleteRecursively() }
     }
-    @Test fun restoredLastSpreadWaitsForAnotherTurnAndVerticalEndWaitsForRendering() = runBlocking {
+    @Test fun restoredAndNewlyReachedLastSpreadsExposeFooterImmediately() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         val directory = File(context.cacheDir, "image-end-test")
         val source = ImageSource.archive(context, ImageStore(directory), { instrumentation.context.assets.open("images/mixed.cbz") })
         lateinit var view: ImageDocumentView
-        var ends = 0
-        val renderedAtEnd = mutableListOf<Boolean>()
+        var endTop: Int? = null
         try {
             compose.setContent { AndroidView(factory = { ctx -> ImageDocumentView(ctx).also {
-                view = it; it.onEndReached = { renderedAtEnd += it.renderStatus().let { s -> s.visible > 0 && s.complete == s.visible }; ends++ }
+                view = it; it.onEndActionTop = { top -> endTop = top }
                 it.configure(ImagePreferences(mode = ImageMode.PAGED, pagedFit = ImageFit.PAGE), android.graphics.Color.WHITE)
                 it.open(source, ImageLocator(source.pages.value.lastIndex))
             } }, modifier = Modifier.fillMaxSize()) }
             compose.waitUntil(20_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible } }
-            compose.runOnIdle { assertEquals(0, ends); view.turn(-1); view.turn(1) }
-            compose.waitUntil(20_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible } }
-            compose.runOnIdle { assertEquals("Arriving on the last spread must leave time to read it", 0, ends); view.turn(1) }
-            compose.waitUntil(20_000) { ends == 1 }
+            compose.runOnIdle { assertNotNull(endTop); view.turn(-1) }
+            compose.waitUntil(20_000) { endTop == null }
+            compose.runOnIdle { view.turn(1) }
+            compose.waitUntil(20_000) { endTop != null }
             compose.runOnIdle {
                 assertTrue(view.locator().completed)
-                assertTrue(renderedAtEnd.all { it })
                 view.configure(ImagePreferences(mode = ImageMode.VERTICAL, verticalFit = ImageFit.PAGE, inverted = true), android.graphics.Color.BLACK)
-                view.move(ImageLocator(0), announceEnd = false)
+                view.move(ImageLocator(0))
                 view.move(ImageLocator(source.pages.value.lastIndex, completed = true))
             }
-            compose.waitUntil(20_000) { ends == 2 }
+            compose.waitUntil(20_000) { endTop != null && view.renderStatus().settled }
             compose.runOnIdle {
                 assertTrue(view.locator().completed)
-                assertTrue(renderedAtEnd.all { it })
             }
         } finally { compose.runOnIdle { view.dispose() }; source.close(); directory.deleteRecursively() }
     }

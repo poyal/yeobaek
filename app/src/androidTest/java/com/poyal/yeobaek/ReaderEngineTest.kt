@@ -44,7 +44,7 @@ class ReaderEngineTest {
     }
 
     @Test fun coldSeekWalksBackThroughEveryShortAndEmptyLine() {
-        val text = (0 until 160).joinToString("\n\n\n") { "문장 $it" }
+        val text = (0 until 1000).joinToString("\n\n\n") { "문장 $it" }
         withDocument(text) { doc ->
             val engine = TextLayoutEngine(doc, "cold-reverse", style(18), 624, measurer)
             val rows = engine.around(doc.length * 4 / 5)
@@ -60,6 +60,7 @@ class ReaderEngineTest {
             }
             Assert.assertEquals(0L, end)
             Assert.assertTrue("Must cover more than one retained window", count > 24)
+            Assert.assertTrue("Cold reverse reads must batch short paragraphs, got $count blocks", count < 200)
         }
     }
 

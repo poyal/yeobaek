@@ -20,6 +20,7 @@ import com.poyal.yeobaek.txt.TextStore
 import com.poyal.yeobaek.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -27,8 +28,10 @@ import java.io.File
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 
+@OptIn(ExperimentalTestApi::class)
 class ReaderScrollTest {
-    @get:Rule val ui = createComposeRule()
+    // IO completions must rejoin the test frame scheduler before Compose applies changes.
+    @get:Rule val ui = createComposeRule(effectContext = StandardTestDispatcher())
     private lateinit var list: LazyListState
     private lateinit var scope: CoroutineScope
     private lateinit var vm: AppViewModel
@@ -158,6 +161,13 @@ class ReaderScrollTest {
                 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
             try { readerView.dispatchTouchEvent(touch) } finally { touch.recycle() }
         }
+        ui.mainClock.advanceTimeByFrame()
+    }
+
+    // Wait for MOVE to be applied. Prepending blocks can change the index of the same text.
+    private fun visiblePosition() = ui.runOnIdle {
+        val item = list.layoutInfo.visibleItemsInfo.first { it.index == list.firstVisibleItemIndex }
+        item.key to list.firstVisibleItemScrollOffset
     }
 
     @Test fun hiddenMenusLeaveTextAcrossTheWholeViewport() = withReader(
@@ -208,12 +218,11 @@ class ReaderScrollTest {
             event(if (index == 0) MotionEvent.ACTION_DOWN else MotionEvent.ACTION_MOVE,
                 down, down + time, body.center.x, startY + (y - points.first().second) * scale)
         }
-        lateinit var stopped: Pair<Int, Int>
-        ui.runOnUiThread { stopped = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
+        val stopped = visiblePosition()
         val (time, y) = points.last()
         event(MotionEvent.ACTION_UP, down, down + time, body.center.x, startY + (y - points.first().second) * scale)
         ui.waitForIdle()
-        ui.runOnIdle { assertEquals(stopped, list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset) }
+        assertEquals(stopped, visiblePosition())
         val out = ByteArrayOutputStream()
         runBlocking { vm.scrollDiagnostics.export(out) }
         val fling = out.toString("UTF-8").lineSequence().last { it.contains("fling_start session=$session") }
@@ -338,14 +347,10 @@ class ReaderScrollTest {
         for (i in 1..13) event(MotionEvent.ACTION_MOVE, stop, stop + i * 8, x, y)
         event(MotionEvent.ACTION_MOVE, stop, stop + 108, x - 7f, y + 1f)
         event(MotionEvent.ACTION_MOVE, stop, stop + 117, x - 12f, y + 1f)
-        lateinit var stopped: Pair<Int, Int>
-        ui.runOnUiThread { stopped = list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset }
+        val stopped = visiblePosition()
         event(MotionEvent.ACTION_UP, stop, stop + 125, x - 12f, y + 1f)
         ui.waitForIdle()
-        ui.runOnIdle {
-            assertEquals("Lifting a stopping touch must not restart scrolling", stopped,
-                list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset)
-        }
+        assertEquals("Lifting a stopping touch must not restart scrolling", stopped, visiblePosition())
         val out = ByteArrayOutputStream()
         runBlocking { vm.scrollDiagnostics.export(out) }
         val flings = out.toString("UTF-8").lineSequence()

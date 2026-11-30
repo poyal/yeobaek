@@ -52,30 +52,36 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
     val p = LocalPaper.current
     val density = LocalDensity.current
     val nativeMenu by rememberUpdatedState(prefs.menuVisibility)
-    var chrome by rememberSaveable(opened.token) { mutableStateOf(true) }
-    LaunchedEffect(prefs.menuVisibility) { if (prefs.menuVisibility == MenuVisibility.ALWAYS) chrome = true }
+    val chrome by vm.readerChrome.collectAsStateWithLifecycle()
+    var endTop by remember(opened.token) { mutableStateOf<Int?>(null) }
+    val paged = prefs.mode == ImageMode.PAGED
+    var actionHeight by remember(opened.token, density) { mutableStateOf<Int?>(null) }
     var view by remember(opened.token) { mutableStateOf<ImageDocumentView?>(null) }
     var headerHeight by remember { mutableIntStateOf(with(density) { 60.dp.roundToPx() }) }
     var footerHeight by remember { mutableIntStateOf(with(density) { 76.dp.roundToPx() }) }
     var consumed by remember(opened.token) { mutableLongStateOf(-1) }
     var failure by remember(opened.token) { mutableStateOf<Pair<Int, String>?>(null) }
     Box(modifier.fillMaxSize()) {
-        key(opened.token) {
+        if (!paged || actionHeight != null || view != null) key(opened.token) {
             AndroidView(factory = { ctx -> ImageDocumentView(ctx).also { native ->
                 native.onReady = reader::ready
                 native.onWaiting = { waitingForImage = it }
-                native.onPosition = { reader.position(it); vm.readingProgress(opened.token, it.completed) }
-                native.onEndReached = { vm.readingFinished(opened.token) }
-                native.onTap = { if (nativeMenu == MenuVisibility.TAP) chrome = !chrome }
+                native.onPosition = reader::position
+                native.onEndActionTop = { endTop = it }
+                native.onTap = { if (nativeMenu == MenuVisibility.TAP) vm.readerChrome.value = !vm.readerChrome.value }
                 native.onFailure = { page, message -> failure = page to message }
                 native.configure(prefs, imageBackground(prefs, p).toArgb()); native.open(opened.source, locator)
                 view = native
             } }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("image_body"), onRelease = { it.dispose() }, update = { native ->
                 if (zoomReset != consumedZoomReset) { native.resetZoom(); consumedZoomReset = zoomReset }
-                native.setContentInsets(headerHeight, footerHeight)
+                native.setContentInsets(headerHeight, footerHeight, actionHeight ?: with(density) { 96.dp.roundToPx() })
                 native.configure(prefs, imageBackground(prefs, p).toArgb())
                 seek?.takeIf { it.serial != consumed }?.let { native.move(it.locator); consumed = it.serial; reader.seek.compareAndSet(it, null) }
             })
+        }
+        if (paged || endTop != null) {
+            ReadingEndFooter(vm, opened.token, Modifier.offset { IntOffset(0, endTop ?: 0) }.onSizeChanged { actionHeight = it.height },
+                visible = endTop != null, paged = paged)
         }
         if (chrome || prefs.menuVisibility == MenuVisibility.ALWAYS) {
             Surface(color = p.surface, contentColor = p.ink, modifier = Modifier.align(Alignment.TopCenter).onSizeChanged { headerHeight = it.height }) {

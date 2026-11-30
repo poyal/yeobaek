@@ -94,6 +94,10 @@ import java.util.Locale
     val imageFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::reconnectImageFolder) }
     val chooseFolder = { folderPicker.launch(app.tree.takeIf(String::isNotEmpty)?.let(Uri::parse)) }
     BackHandler(state.hasReader || state.screen != "folder" || state.path.size > 1 || state.sheet != null) {
+        if (state.readingEnd?.opening == true) {
+            vm.cancelOpen()
+            return@BackHandler
+        }
         when { state.sheet != null -> vm.sheet(null); showingEpubSettings -> vm.closeEpubSettings(); showingTxtSettings -> vm.closeTxtSettings(); showingPdfSettings -> vm.closePdfSettings(); showingImageSettings -> vm.closeImageSettings(); showingImagePages -> vm.closeImagePages(); showingGeneralSettings -> vm.screen("settings"); state.hasReader -> vm.closeReader(); state.screen in listOf("about", "updates") -> vm.screen("settings"); state.screen != "folder" -> vm.screen("folder"); else -> vm.up() }
     }
     Surface(color = background.surface, modifier = Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }) {
@@ -148,10 +152,7 @@ import java.util.Locale
             confirmButton = { PaperButton("이어서 읽기", "resume_accept", onClick = { vm.chooseResume(true) }) },
             dismissButton = { PaperButton("폴더 보기", "resume_decline", outlined = true, onClick = { vm.chooseResume(false) }) }, containerColor = appColors.raised)
     }
-    if (state.hasReader && !showingSettingsPage && !showingImagePages && state.sheet == null && state.error == null && state.preparing == null) {
-        state.readingEnd?.let { ReadingEndDialog(it, vm::readNext, vm::exitReadingEnd, vm::dismissReadingEnd) }
-    }
-    state.preparing?.let { phase ->
+    state.preparing?.takeUnless { state.readingEnd?.opening == true }?.let { phase ->
         AlertDialog(shape = RoundedCornerShape(8.dp), modifier = Modifier.semantics { testTagsAsResourceId = true }, onDismissRequest = vm::cancelOpen, title = { Text(phase) }, text = { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) { LinearProgressIndicator(Modifier.fillMaxWidth()); Small("원본 파일은 그대로 두고 읽을 준비를 하고 있어요.") } },
             confirmButton = { PaperButton("취소", "prepare_cancel", outlined = true, onClick = vm::cancelOpen) })
     }
@@ -190,7 +191,7 @@ import java.util.Locale
             dismissButton = {
                 if (state.missingBook?.format == "IMAGE_FOLDER") PaperButton("폴더 다시 찾기", "find_missing_folder", outlined = true, onClick = { vm.clearError(); imageFolderPicker.launch(null) })
                 else if (state.missingBook != null) PaperButton("파일 다시 찾기", "find_missing_book", outlined = true, onClick = { vm.clearError(); bookPicker.launch(arrayOf("*/*")) })
-                else if (state.failedEntry != null && error.contains("인코딩")) PaperButton("인코딩 선택", "error_encoding", outlined = true, onClick = { vm.clearError(); vm.sheet("encoding") })
+                else if (state.failedEntry != null && error.contains("인코딩")) PaperButton("인코딩 선택", "error_encoding", outlined = true, onClick = { vm.clearError(); vm.sheet("encoding", state.failedEntry) })
             })
     }
     state.sheet?.let { kind ->
@@ -213,7 +214,7 @@ import java.util.Locale
                     "move" -> MoveSheet(vm.progress.collectAsStateWithLifecycle().value, vm::seekPercent) { vm.sheet(null) }
                     "search" -> SearchSheet(vm, state)
                     "bookmarks" -> BookmarkSheet(vm)
-                    "encoding" -> EncodingSheet(vm)
+                    "encoding" -> state.encodingTarget?.let { EncodingSheet(vm, it) }
                     "info" -> InfoSheet(vm, state)
                     else -> if (kind.startsWith("forget:")) books.find { it.id == kind.removePrefix("forget:") }?.let { book ->
                         Small("${book.name}\n읽기 위치와 책갈피를 지웁니다. 원본 파일은 그대로 유지됩니다.")
@@ -439,15 +440,15 @@ import java.util.Locale
         Row(verticalAlignment = Alignment.CenterVertically) { Text(mark.excerpt.ifEmpty { "빈 문장" }, Modifier.weight(1f).clickable { vm.openBookmark(mark) }.padding(vertical = 16.dp, horizontal = 8.dp), fontSize = 14.sp); Tool(Icons.Outlined.DeleteOutline, "책갈피 삭제", "bookmark_delete", destructive = true, onClick = { vm.deleteBookmark(mark.id) }) }; Rule()
     } }
 }
-@Composable private fun EncodingSheet(vm: AppViewModel) {
-    var encoding by rememberSaveable { mutableStateOf("UTF-8") }
-    var preview by remember { mutableStateOf("") }
-    LaunchedEffect(encoding) { preview = try { vm.encodingPreview(encoding) } catch (e: Exception) { "원본을 다시 확인해 주세요." } }
+@Composable private fun EncodingSheet(vm: AppViewModel, entry: DocumentEntry) {
+    var encoding by rememberSaveable(entry.uri) { mutableStateOf("UTF-8") }
+    var preview by remember(entry.uri, encoding) { mutableStateOf("") }
+    LaunchedEffect(entry.uri, encoding) { preview = try { vm.encodingPreview(entry, encoding) } catch (e: Exception) { "원본을 다시 확인해 주세요." } }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Small("현재 책에만 적용됩니다. 아래 문장이 올바르게 보이는지 확인해 주세요.")
+        Small("${entry.name} 파일에 적용됩니다. 아래 문장이 올바르게 보이는지 확인해 주세요.")
         TextStore.charsets.forEach { charset -> Choice(if (charset == "x-windows-949") "CP949" else charset, charset == encoding, "encoding_$charset", Modifier.fillMaxWidth()) { encoding = charset } }
         Surface(color = LocalPaper.current.alt) { Text(preview, Modifier.fillMaxWidth().padding(16.dp), fontSize = 14.sp, maxLines = 5) }
-        PaperButton("이 인코딩 적용", "encoding_apply", Modifier.fillMaxWidth(), onClick = { vm.retryEncoding(encoding) })
+        PaperButton("이 인코딩 적용", "encoding_apply", Modifier.fillMaxWidth(), onClick = { vm.retryEncoding(entry, encoding) })
     }
 }
 @Composable private fun InfoSheet(vm: AppViewModel, state: UiState) {
