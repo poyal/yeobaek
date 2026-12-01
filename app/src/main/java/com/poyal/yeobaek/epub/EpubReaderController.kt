@@ -32,7 +32,7 @@ fun epubLocationKey(locator: Locator): String {
 }
 
 class EpubReaderController(private val scope: CoroutineScope, private val dao: LibraryDao, private val cache: File,
-    private val error: (String) -> Unit) {
+    private val activate: suspend (Book) -> Long = dao::activate, private val error: (String) -> Unit) {
     var opened: OpenEpub? = null; private set
     var renderer: EpubRenderer? = null
     val locator = MutableStateFlow<Locator?>(null)
@@ -72,7 +72,7 @@ class EpubReaderController(private val scope: CoroutineScope, private val dao: L
         if (revision != 0L || activateJob?.isActive == true) return
         activateJob = scope.launch {
             try {
-                val next = dao.activate(doc.book)
+                val next = activate(doc.book)
                 if (opened?.token != doc.token) { dao.consumeRevision(next); return@launch }
                 revision = next; dirty = true; capture(); flush()
             } catch (e: CancellationException) { throw e }

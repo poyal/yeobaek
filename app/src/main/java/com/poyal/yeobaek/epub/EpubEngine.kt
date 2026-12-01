@@ -20,7 +20,7 @@ import org.readium.r2.streamer.PublicationOpener
 import org.readium.r2.streamer.parser.epub.EpubParser
 import org.xmlpull.v1.XmlPullParser
 import java.io.*
-import java.security.MessageDigest
+import com.poyal.yeobaek.data.cacheDocument
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
@@ -51,24 +51,9 @@ class EpubDocument(val file: File, val publication: Publication, positions: List
 /** The cache contains original bytes. The source URI is still required when reopening a book. */
 class EpubStore(cache: File) {
     private val directory = File(cache, "epub").apply { mkdirs() }
-    suspend fun prepare(open: () -> InputStream): File = withContext(Dispatchers.IO) {
-        val staging = File(directory, "${UUID.randomUUID()}.part")
-        try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            open().use { input -> staging.outputStream().buffered().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    ensureActive()
-                    val count = input.read(buffer); if (count < 0) break
-                    digest.update(buffer, 0, count); output.write(buffer, 0, count)
-                }
-            } }
-            val target = File(directory, digest.digest().joinToString("") { "%02x".format(it) } + ".epub")
-            if (target.exists()) staging.delete() else if (!staging.renameTo(target)) throw EpubFailure("EPUB 읽기 캐시를 만들지 못했습니다.")
-            target.setLastModified(System.currentTimeMillis())
-            target
-        } finally { staging.delete() }
-    }
+    suspend fun prepare(open: () -> InputStream): File =
+        cacheDocument(directory, "epub", 1L * 1024 * 1024 * 1024, open = open)
+
     fun clean() { directory.listFiles()?.filter { it.extension == "part" }?.forEach { it.delete() } }
     fun clear(pinned: Set<File>) { directory.listFiles()?.filter { it !in pinned }?.forEach { it.delete() } }
     fun trim(pinned: Set<File>) {

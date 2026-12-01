@@ -11,3 +11,4 @@ signing.properties
 captures/
 __pycache__/
 *.pyc
+.cxx/

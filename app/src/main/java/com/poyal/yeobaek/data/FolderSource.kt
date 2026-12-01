@@ -45,14 +45,21 @@ class FolderSource(private val resolver: ContentResolver) {
             if (c.isNull(3)) null else c.getLong(3), if (c.isNull(4)) null else c.getLong(4), c.getString(2) ?: "")
         } ?: throw FileNotFoundException("파일 정보를 읽지 못했습니다.")
     }
-    fun list(tree: String, parentId: String): List<DocumentEntry> {
+    fun list(tree: String, parentId: String, checkActive: () -> Unit = {}): List<DocumentEntry> {
         val treeUri = Uri.parse(tree)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
         val entries: List<DocumentEntry> = resolver.query(children, projection, null, null, null)?.use { c ->
             buildList<DocumentEntry> {
-                while (c.moveToNext()) add(DocumentEntry(c.getString(0), DocumentsContract.buildDocumentUriUsingTree(treeUri, c.getString(0)).toString(),
-                    c.getString(1) ?: "이름 없는 파일", c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR,
-                    if (c.isNull(3)) null else c.getLong(3), if (c.isNull(4)) null else c.getLong(4), c.getString(2) ?: ""))
+                while (c.moveToNext()) {
+                    checkActive()
+                    if (size >= 20_000) throw SourceLimit("폴더 하나에서 표시할 수 있는 항목은 20,000개까지입니다.")
+                    val id = c.getString(0)
+                    val uri = DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                    val mime = c.getString(2).orEmpty()
+                    add(DocumentEntry(id, uri.toString(), c.getString(1) ?: "이름 없는 파일",
+                        mime == DocumentsContract.Document.MIME_TYPE_DIR,
+                        if (c.isNull(3)) null else c.getLong(3), if (c.isNull(4)) null else c.getLong(4), mime))
+                }
             }
         } ?: throw FileNotFoundException("폴더 목록을 읽지 못했습니다.")
         val collator = Collator.getInstance(Locale.KOREAN)
@@ -61,14 +68,13 @@ class FolderSource(private val resolver: ContentResolver) {
             else naturalCompare(a.name, b.name, collator)
         }
     }
-    fun connect(uri: Uri): DocumentEntry {
+    fun checkFolder(uri: Uri, checkActive: () -> Unit): DocumentEntry {
         val entry = root(uri.toString())
-        list(uri.toString(), entry.id)
-        resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        list(uri.toString(), entry.id, checkActive)
         return entry
     }
     /** Resolve from the document itself so recent/resumed books do not use an unrelated UI folder. */
-    fun parentPath(uri: String, knownPath: List<DocumentEntry>): List<DocumentEntry> {
+    fun parentPath(uri: String, knownPath: List<DocumentEntry>, checkActive: () -> Unit = {}): List<DocumentEntry> {
         val document = Uri.parse(uri)
         if (DocumentsContract.isTreeUri(document)) {
             val id = DocumentsContract.getDocumentId(document)
@@ -88,7 +94,7 @@ class FolderSource(private val resolver: ContentResolver) {
         for (index in knownPath.indices.reversed()) {
             val parent = knownPath[index]
             if (parent.uri.toUri().authority != document.authority) continue
-            if (key(parent.uri) != key(uri) && list(parent.uri, parent.id).any { key(it.uri) == key(uri) }) {
+            if (key(parent.uri) != key(uri) && list(parent.uri, parent.id, checkActive).any { key(it.uri) == key(uri) }) {
                 return knownPath.take(index + 1)
             }
         }
@@ -96,8 +102,23 @@ class FolderSource(private val resolver: ContentResolver) {
         if (!DocumentsContract.isTreeUri(document)) return emptyList()
         throw java.io.IOException("문서가 있는 폴더를 확인하지 못했습니다.")
     }
-    fun release(uri: String) {
-        runCatching { resolver.releasePersistableUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    fun persistRead(uri: Uri) = resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+    fun releaseUnused(home: String, books: List<String>) {
+        val required = mutableSetOf(home)
+        for (book in books) {
+            required += book
+            val uri = Uri.parse(book)
+            if (DocumentsContract.isTreeUri(uri)) {
+                required += DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri)).toString()
+            }
+        }
+        for (grant in resolver.persistedUriPermissions) {
+            if (grant.isReadPermission && grant.uri.toString() !in required) {
+                try { resolver.releasePersistableUriPermission(grant.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                catch (_: SecurityException) { /* The provider already revoked this grant. */ }
+            }
+        }
     }
     fun open(uri: String) = resolver.openInputStream(Uri.parse(uri)) ?: throw FileNotFoundException("원본을 열 수 없습니다.")
     fun key(uri: String): String = Uri.parse(uri).let { parsed ->

@@ -7,7 +7,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.*
-import java.security.MessageDigest
+import com.poyal.yeobaek.data.cacheDocument
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -129,24 +129,9 @@ class PdfDocumentHandle internal constructor(private val engine: PdfEngine, priv
 
 class PdfStore(cache: File) {
     private val directory = File(cache, "pdf").apply { mkdirs() }
-    suspend fun prepare(open: () -> InputStream): File = withContext(Dispatchers.IO) {
-        val staging = File(directory, "${UUID.randomUUID()}.part")
-        try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            open().use { input -> staging.outputStream().buffered().use { output ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    ensureActive()
-                    val read = input.read(buffer); if (read < 0) break
-                    digest.update(buffer, 0, read); output.write(buffer, 0, read)
-                }
-            } }
-            val target = File(directory, digest.digest().joinToString("") { "%02x".format(it) } + ".pdf")
-            if (target.exists()) staging.delete() else if (!staging.renameTo(target)) throw IOException("PDF cache")
-            target.setLastModified(System.currentTimeMillis())
-            target
-        } finally { staging.delete() }
-    }
+    suspend fun prepare(open: () -> InputStream): File =
+        cacheDocument(directory, "pdf", 2L * 1024 * 1024 * 1024, open = open)
+
     fun clear(pinned: Set<File> = emptySet()) { directory.listFiles()?.filter { it !in pinned }?.forEach { it.delete() } }
     fun trim(pinned: Set<File>) {
         val files = directory.listFiles()?.filter { it.extension == "pdf" }?.sortedByDescending { it.lastModified() }.orEmpty()

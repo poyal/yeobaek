@@ -9,15 +9,26 @@ plugins {
 val signing = Properties().apply {
     rootProject.file("signing.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
 }
+val archiveLibrary = rootProject.file("third_party/libarchive-android/library")
+
 android {
     namespace = "com.poyal.yeobaek"
     compileSdk = 36
+    ndkVersion = "30.0.16248370"
+    externalNativeBuild.cmake {
+        path = archiveLibrary.resolve("CMakeLists.txt")
+        version = "3.22.1"
+    }
     defaultConfig {
+        externalNativeBuild.cmake {
+            arguments += "-DANDROID_STL=none"
+            targets += "archive-jni"
+        }
         applicationId = "com.poyal.yeobaek"
         minSdk = 30
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.0.9"
+        versionCode = 16
+        versionName = "1.0.10"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {
@@ -33,7 +44,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro", archiveLibrary.resolve("proguard-rules.pro"))
             if (signing.isNotEmpty()) signingConfig = signingConfigs.getByName("personal")
         }
         create("benchmark") {
@@ -66,6 +77,7 @@ android {
     }
     sourceSets.getByName("androidTest").assets.srcDir("schemas")
     sourceSets.getByName("androidTest").assets.srcDir("src/test/resources")
+    sourceSets.getByName("main").java.srcDir(archiveLibrary.resolve("src/main/java"))
     sourceSets.getByName("main").assets.srcDir("src/main/res/font")
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
@@ -77,9 +89,11 @@ dependencies {
     implementation("org.readium.kotlin-toolkit:readium-streamer:3.1.2")
     implementation("org.readium.kotlin-toolkit:readium-navigator:3.1.2")
     implementation("androidx.fragment:fragment-ktx:1.8.7")
-    implementation("org.jsoup:jsoup:1.18.1")
-    implementation("io.legere:pdfiumandroid:2.0.0")
-    implementation("me.zhanghai.android.libarchive:library:1.1.6")
+    implementation("org.jsoup:jsoup:1.24.1")
+    implementation("io.legere:pdfiumandroid:2.0.1")
+    constraints {
+        implementation("com.google.guava:guava:33.8.0-android")
+    }
     implementation("androidx.exifinterface:exifinterface:1.4.1")
     implementation(platform(libs.compose.bom))
     implementation(libs.compose.ui)

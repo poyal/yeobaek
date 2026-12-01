@@ -12,6 +12,7 @@ import com.poyal.yeobaek.epub.*
 import org.readium.r2.shared.publication.services.coverFitting
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.UUID
 
@@ -46,25 +47,48 @@ data class UiState(
 class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val container = application as YeobaekApplication
     val prefs = container.preferences
-    val thumbnails = FolderThumbnails(application)
+    val thumbnails = container.thumbnails
     val readerChrome = MutableStateFlow(true)
     val scrollDiagnostics = container.scrollDiagnostics
     val updates = container.updates
     private val dao = container.database.library()
     private val folders = container.folders
+    private val grants = container.grantMutex
+    private var pendingGrant: Pair<String, Uri>? = null
+
+    private suspend fun releaseUnusedGrants() {
+        val tree = prefs.app.first().tree
+        val recent = dao.recentUris()
+        withContext(Dispatchers.IO) { folders.releaseUnused(tree, recent) }
+    }
+
+    private suspend fun activateBook(book: Book): Long = grants.withLock {
+        val revision = dao.activate(book)
+        val request = pendingGrant
+        if (request?.first == book.uri) {
+            pendingGrant = null
+            withContext(NonCancellable + Dispatchers.IO) {
+                try { folders.persistRead(request.second) }
+                catch (_: SecurityException) { /* Some providers grant access only for this launch. */ }
+                releaseUnusedGrants()
+            }
+        }
+        revision
+    }
+
     private val store = container.texts
     val app = prefs.app.stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
     val imagePositions = dao.observeImagePositions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
     private val imageStore = ImageStore(File(application.noBackupFilesDir, "reader-cache"))
-    val imageReader = ImageReaderController(viewModelScope, dao) { message -> _ui.update { it.copy(error = message) } }
+    val imageReader = ImageReaderController(viewModelScope, dao, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
     val pdfPositions = dao.observePdfPositions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
     private val pdfEngine = PdfEngine(application)
     private val pdfStore = PdfStore(application.cacheDir)
     private val epubStore = EpubStore(application.cacheDir)
     private val epubEngine = EpubEngine(application)
-    val epubReader = EpubReaderController(viewModelScope, dao, application.cacheDir) { message -> _ui.update { it.copy(error = message) } }
+    val epubReader = EpubReaderController(viewModelScope, dao, application.cacheDir, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
     val epubPositions = dao.observeEpubPositions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
-    val pdfReader = PdfReaderController(viewModelScope, dao, application.cacheDir) { message -> _ui.update { it.copy(error = message) } }
+    val pdfReader = PdfReaderController(viewModelScope, dao, application.cacheDir, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
     val books = dao.observeBooks().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val positions = dao.observePositions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
     private val _ui = MutableStateFlow(UiState())
@@ -159,7 +183,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setScreen(value: ScreenSettings) = action { settingsStore.update { it.copy(screen = value) } }
     private suspend fun associateFolder(book: Book) {
         settingsScope.value = SettingsScope.COMMON
-        val parent = withContext(Dispatchers.IO) { runCatching { folders.parentPath(book.uri, ui.value.path).lastOrNull()?.let { folders.key(it.uri) } }.getOrNull() }
+        val parent = withContext(Dispatchers.IO) { runCatching { folders.parentPath(book.uri, ui.value.path) { ensureActive() }.lastOrNull()?.let { folders.key(it.uri) } }.getOrNull() }
         settingsStore.update { it.copy(folders = if (parent == null) it.folders - book.id else it.folders + (book.id to parent)) }
     }
     fun setPageCrop(crop: CropRect?) {
@@ -204,6 +228,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { store.cleanAbandoned(); pdfStore.clean(); imageStore.clean(); container.cacheDir.listFiles()?.filter { it.name.startsWith("pdf-search-") }?.forEach { it.delete() }; File(container.cacheDir, "search").deleteRecursively() }
             try { backups.recover() } catch (_: Exception) { _ui.update { it.copy(error = "중단된 백업 복원을 완료하지 못했습니다. 저장 공간을 확인해 주세요.") } }
+            grants.withLock { releaseUnusedGrants() }
             val preferences = prefs.app.first()
             if (preferences.tree.isNotEmpty()) loadRoot(preferences.tree)
             val candidate = dao.session()?.bookId?.let { dao.book(it) }
@@ -283,6 +308,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun message(e: Exception) = when (e) {
         is SecurityException -> "폴더 접근 권한이 없습니다. 시작 폴더를 다시 연결해 주세요."
         is java.io.FileNotFoundException -> "파일이나 폴더를 찾을 수 없습니다. 위치를 확인하고 다시 연결해 주세요."
+        is SourceLimit -> e.message ?: "문서가 지원 범위를 초과합니다."
         is ImageFailure -> e.message ?: "이미지를 열지 못했습니다."
         is PdfFailure -> e.message ?: "PDF를 열지 못했습니다."
         is EpubFailure -> e.message ?: "EPUB을 열지 못했습니다."
@@ -294,10 +320,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         folderJob = viewModelScope.launch {
             _ui.update { it.copy(folderBusy = true) }
             try {
-                val previous = app.value.tree
-                val entry = withContext(Dispatchers.IO) { folders.connect(uri) }
-                prefs.setFolder(uri.toString(), entry.name)
-                // Keep grants used by reading history.
+                val entry = withContext(Dispatchers.IO) { folders.checkFolder(uri) { ensureActive() } }
+                grants.withLock {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        folders.persistRead(uri)
+                        try { prefs.setFolder(uri.toString(), entry.name) } finally { releaseUnusedGrants() }
+                    }
+                }
                 _ui.update { it.copy(path = listOf(entry), folderError = null, screen = "folder") }
                 queryFolder(uri.toString(), entry)
             } catch (e: CancellationException) { throw e }
@@ -319,7 +348,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     private suspend fun queryFolder(tree: String, entry: DocumentEntry) {
-        val entries = withContext(Dispatchers.IO) { folders.list(tree, entry.id) }
+        val entries = withContext(Dispatchers.IO) { folders.list(tree, entry.id) { ensureActive() } }
         currentCoroutineContext().ensureActive()
         _ui.update { it.copy(entries = entries, folderError = null) }
     }
@@ -351,15 +380,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun disconnect() = action {
         cancelOpen()
         folderJob?.cancelAndJoin()
-        val old = app.value.tree
-        prefs.setFolder("", "")
-        // Disconnecting the home folder does not invalidate books.
+        grants.withLock {
+            prefs.setFolder("", "")
+            releaseUnusedGrants()
+        }
         _ui.update { it.copy(path = emptyList(), entries = emptyList(), folderError = null, sheet = null) }
     }
     fun clearCache() = action {
         if (ui.value.preparing != null) return@action
         withContext(Dispatchers.IO) { epubStore.clear(setOfNotNull(ui.value.epubReader?.document?.file, ui.value.changedEpub?.document?.file)) }
-        withContext(Dispatchers.IO) { store.clear(setOfNotNull(ui.value.reader?.document?.version)); pdfStore.clear(setOfNotNull(ui.value.pdfReader?.document?.file, ui.value.changedPdf?.document?.file)); imageStore.clear() }
+        withContext(Dispatchers.IO) { store.clear(setOfNotNull(ui.value.reader?.document?.version)); pdfStore.clear(setOfNotNull(ui.value.pdfReader?.document?.file, ui.value.changedPdf?.document?.file)); imageStore.clear(); thumbnails.clear() }
         _ui.update { it.copy(sheet = null) }
     }
     fun chooseResume(resume: Boolean) = action {
@@ -376,11 +406,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         externalLaunch = true
         action {
             require(uri.scheme == "content")
-            if (intent.flags and android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) {
-                runCatching { container.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-            }
             val entry = withContext(Dispatchers.IO) { folders.info(uri.toString()) }
             if (!entry.supported) { _ui.update { it.copy(error = "TXT·EPUB·PDF·이미지·압축파일을 선택해 주세요.") }; return@action }
+            pendingGrant = if (intent.flags and android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) entry.uri to uri else null
             externalUris += entry.uri
             _ui.update { it.copy(resume = null) }
             open(entry)
@@ -435,12 +463,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         epubReader.show(opened)
         _ui.update { it.copy(reader = null, pdfReader = null, imageReader = null, epubReader = opened, changedEpub = null,
             preparing = null, sheet = null, missingBook = null, error = null) }
+        val thumbnailGeneration = thumbnails.generation
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     if (!opened.document.closed.get()) {
                         val cover = opened.document.publication.coverFitting(android.util.Size(128, 160))
-                        if (cover != null) try { thumbnails.save(folders.info(opened.book.uri), cover) } finally { cover.recycle() }
+                        if (cover != null) try { thumbnails.save(folders.info(opened.book.uri), cover, thumbnailGeneration) } finally { cover.recycle() }
                     }
                 }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Cover is optional. */ }
@@ -455,23 +484,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val book = ui.value.missingBook ?: return@action
         try {
             val entry = withContext(Dispatchers.IO) {
-                container.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 folders.info(uri.toString())
             }
             val sameSource = dao.source(folders.key(entry.uri))
             if (sameSource != null && sameSource.id != book.id) {
                 _ui.update { it.copy(error = "선택한 파일에는 이미 별도의 독서 기록이 있습니다. 해당 파일을 폴더에서 열어 주세요.") }
-            } else open(entry, existing = book)
+            } else {
+                pendingGrant = entry.uri to uri
+                open(entry, existing = book)
+            }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { _ui.update { it.copy(error = message(e)) } }
     }
     fun reconnectImageFolder(uri: Uri) = action {
         val book = ui.value.missingBook?.takeIf { it.format == "IMAGE_FOLDER" } ?: return@action
-        val entry = withContext(Dispatchers.IO) { folders.connect(uri) }
+        val entry = withContext(Dispatchers.IO) { folders.checkFolder(uri) { ensureActive() } }
         val sameSource = dao.source(folders.key(entry.uri))
         if (sameSource != null && sameSource.id != book.id) {
             _ui.update { it.copy(error = "선택한 폴더에는 별도의 독서 기록이 있습니다. 최근 읽기에서 해당 폴더를 열어 주세요.") }
-        } else open(entry, existing = book)
+        } else {
+            pendingGrant = entry.uri to uri
+            open(entry, existing = book)
+        }
     }
     fun open(entry: DocumentEntry, override: String? = null, existing: Book? = null) {
         if (!ui.value.hasReader) readerChrome.value = true
@@ -552,12 +586,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             var source: ImageSource? = null
             var retained = false
             try {
-                val folder = if (entry.directory || existing?.format == "IMAGE_FOLDER") entry else if (entry.image && !externalUris.contains(entry.uri) && existing?.format != "IMAGE_SINGLE") withContext(Dispatchers.IO) { runCatching { folders.parentPath(entry.uri, ui.value.path).lastOrNull() }.getOrNull() } else null
+                val folder = if (entry.directory || existing?.format == "IMAGE_FOLDER") entry else if (entry.image && !externalUris.contains(entry.uri) && existing?.format != "IMAGE_SINGLE") withContext(Dispatchers.IO) { runCatching { folders.parentPath(entry.uri, ui.value.path) { ensureActive() }.lastOrNull() }.getOrNull() } else null
                 val origin = folder ?: entry
                 val key = folders.key(origin.uri)
                 val original = existing ?: dao.source(key)
                 source = if (folder != null) {
-                    val children = withContext(Dispatchers.IO) { folders.list(folder.uri, folder.id) }
+                    val children = withContext(Dispatchers.IO) { folders.list(folder.uri, folder.id) { ensureActive() } }
                     ImageSource.folder(container, imageStore, children, folders)
                 } else if (entry.image) ImageSource.folder(container, imageStore, listOf(entry), folders)
                 else ImageSource.archive(container, imageStore, { folders.open(entry.uri) }, original?.sourceHash) { phase ->
@@ -590,11 +624,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         flushPosition(); epubReader.close(); pdfReader.close(); imageReader.close(); cancelSearch(); marksJob?.cancel()
         activeSession = 0; latest = null; dirty = false
         imageReader.show(opened)
+        val thumbnailGeneration = thumbnails.generation
         viewModelScope.launch {
             try {
                 val entry = withContext(Dispatchers.IO) { folders.info(opened.book.uri) }
                 val cover = opened.source.thumbnail(0)
-                try { thumbnails.save(entry, cover) } finally { cover.recycle() }
+                try { thumbnails.save(entry, cover, thumbnailGeneration) } finally { cover.recycle() }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { /* Preview is optional. */ }
         }
         _ui.update { it.copy(reader = null, pdfReader = null, epubReader = null, imageReader = opened, changedImages = null,
@@ -657,7 +692,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             try {
                 if (ui.value.reader?.token != token) return@launch
-                val revision = dao.activate(opened.book)
+                val revision = activateBook(opened.book)
                 if (ui.value.reader?.token != token) { dao.consumeRevision(revision); return@launch }
                 activeSession = revision
                 dirty = true; flushPosition()
@@ -719,13 +754,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         readingEndJob = viewModelScope.launch {
             val result = try {
                 withContext(Dispatchers.IO) {
-                    val path = folders.parentPath(book.uri, knownPath)
+                    val path = folders.parentPath(book.uri, knownPath) { ensureActive() }
                     val parent = path.lastOrNull()
-                    val entries = if (parent == null) emptyList() else sortEntries(folders.list(parent.uri, parent.id), settings.value.sort)
+                    val entries = if (parent == null) emptyList() else sortEntries(folders.list(parent.uri, parent.id) { ensureActive() }, settings.value.sort)
                     val current = folders.info(book.uri)
                     val next = nextReadingEntry(entries, current.id) { folder ->
                         ensureActive()
-                        folders.list(folder.uri, folder.id).any { !it.directory && it.image }
+                        folders.list(folder.uri, folder.id) { ensureActive() }.any { !it.directory && it.image }
                     }
                     ReadingEnd(token, loading = false, next = next, path = path, entries = entries)
                 }
@@ -780,7 +815,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (exact) { seek(mapped.offset); sheet(null) }
         else _ui.update { it.copy(error = "이 책갈피는 이전 본문에 있습니다. 현재 본문에서 같은 문장을 찾지 못해 기록을 그대로 보관합니다.") }
     }
-    fun forget(book: Book) = action { dao.forget(book.id); _ui.update { it.copy(sheet = null) } }
+    fun forget(book: Book) = action { grants.withLock { dao.forget(book.id); releaseUnusedGrants() }; _ui.update { it.copy(sheet = null) } }
     fun search(query: String) {
         searchJob?.cancel(); val generation = ++searchGeneration
         val previousResult = ui.value.searchResult

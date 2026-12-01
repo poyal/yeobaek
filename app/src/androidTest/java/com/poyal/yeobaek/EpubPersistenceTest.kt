@@ -21,7 +21,7 @@ class EpubPersistenceTest {
         val last = document.publication.locatorFromLink(document.publication.readingOrder.last())!!
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
         val errors = mutableListOf<String>()
-        val controller = com.poyal.yeobaek.epub.EpubReaderController(scope, db.library(), context.cacheDir, errors::add)
+        val controller = com.poyal.yeobaek.epub.EpubReaderController(scope, db.library(), context.cacheDir, error = errors::add)
         val book = Book("complete", "complete", "content://complete", "책.epub", "폴더", version = "v1", format = "EPUB")
         try {
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {

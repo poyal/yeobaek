@@ -10,6 +10,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.OutputStream
+import java.io.FileNotFoundException
 import java.io.File
 
 @Serializable data class LibrarySnapshot(
@@ -27,9 +31,11 @@ import java.io.File
 data class BackupPreview(val backup: ReadingBackup, val conflicts: Int)
 
 /** Journal makes a DB + DataStore import restartable; all writes are insert/merge-if-missing. */
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 class ReadingBackups(private val context: Context, private val dao: LibraryDao,
-    private val prefs: Preferences, private val settings: ReaderSettingsStore) {
+    private val prefs: Preferences, private val settings: ReaderSettingsStore, private val maxBytes: Int = MAX_BYTES) {
     private val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+    private val compact = Json(json) { encodeDefaults = false }
     private val journal = AtomicFile(File(context.noBackupFilesDir, "reading-restore.json"))
     private val mutex = Mutex()
     suspend fun export(uri: Uri) = mutex.withLock { withContext(Dispatchers.IO) {
@@ -55,13 +61,33 @@ class ReadingBackups(private val context: Context, private val dao: LibraryDao,
     suspend fun restore(value: ReadingBackup) = mutex.withLock { withContext(Dispatchers.IO) {
         validateBackup(value)
         val stream = journal.startWrite()
-        try { stream.write(json.encodeToString(value).toByteArray(Charsets.UTF_8)); journal.finishWrite(stream) }
+        try {
+            compact.encodeToStream(value, object : OutputStream() {
+                private var remaining = maxBytes
+                override fun write(byte: Int) {
+                    require(remaining > 0) { "복원할 백업이 32MiB를 초과합니다." }
+                    stream.write(byte)
+                    remaining--
+                }
+                override fun write(bytes: ByteArray, offset: Int, length: Int) {
+                    require(length <= remaining) { "복원할 백업이 32MiB를 초과합니다." }
+                    stream.write(bytes, offset, length)
+                    remaining -= length
+                }
+            })
+            journal.finishWrite(stream)
+        }
         catch (e: Exception) { journal.failWrite(stream); throw e }
         apply(value)
         journal.delete()
     } }
     suspend fun recover() = mutex.withLock { withContext(Dispatchers.IO) {
-        if (journal.baseFile.exists()) { apply(decode(journal.openRead().use(::readBounded))); journal.delete() }
+        val stream = try { journal.openRead() } catch (_: FileNotFoundException) { return@withContext }
+        // Older versions expanded default fields in this app-private journal.
+        val value = stream.use { json.decodeFromStream<ReadingBackup>(it) }
+        validateBackup(value)
+        apply(value)
+        journal.delete()
     } }
     private suspend fun apply(value: ReadingBackup) {
         val aliases = dao.importMissing(value.library)
@@ -89,7 +115,7 @@ class ReadingBackups(private val context: Context, private val dao: LibraryDao,
         while (true) {
             val count = input.read(buffer)
             if (count < 0) break
-            require(output.size() + count <= MAX_BYTES) { "백업은 32MiB까지 읽을 수 있습니다." }
+            require(output.size() + count <= maxBytes) { "백업은 32MiB까지 읽을 수 있습니다." }
             output.write(buffer, 0, count)
         }
         return output.toByteArray()

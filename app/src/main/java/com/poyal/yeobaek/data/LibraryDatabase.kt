@@ -127,6 +127,7 @@ abstract class LibraryDao {
         if (old != null && old.session == position.session && old.sequence >= position.sequence) return
         putPdfPosition(position)
     }
+    @Query("SELECT uri FROM books WHERE openedAt > 0") abstract suspend fun recentUris(): List<String>
     @Query("SELECT * FROM books WHERE openedAt > 0 ORDER BY openedAt DESC") abstract fun observeBooks(): Flow<List<Book>>
     @Query("SELECT * FROM books WHERE id=:id") abstract suspend fun book(id: String): Book?
     @Query("SELECT * FROM books WHERE sourceKey=:key") abstract suspend fun source(key: String): Book?

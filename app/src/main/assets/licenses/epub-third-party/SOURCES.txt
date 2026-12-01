@@ -6,8 +6,8 @@ BSD-3-Clause; see Readium-BSD-3-Clause.txt.
 Bundled Readium CSS font licenses are also packaged under
 assets/readium/readium-css/fonts/LICENSE-AccessibleDfa and LICENSE-IaWriterDuospace.md.
 
-jsoup 1.18.1
-https://github.com/jhy/jsoup/tree/jsoup-1.18.1
+jsoup 1.24.1
+https://github.com/jhy/jsoup/tree/jsoup-1.24.1
 MIT; see jsoup-MIT.txt.
 
 PhotoView 2.3.0 (bundled by Readium navigator)

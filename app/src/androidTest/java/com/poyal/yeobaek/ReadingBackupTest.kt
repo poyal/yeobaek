@@ -38,6 +38,25 @@ class ReadingBackupTest {
             assertNull(dao.session())
         } finally { file.delete(); db.close() }
     }
+    @Test fun rejectedJournalKeepsPreviousRecoveryFile() = runBlocking {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(base.cacheDir, "backup-limit-${System.nanoTime()}").apply { mkdirs() }
+        val context = object : ContextWrapper(base) { override fun getNoBackupFilesDir() = dir }
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+        try {
+            val previous = ReadingBackup(library = LibrarySnapshot(), settings = ReaderSettings(), theme = AppTheme.SYSTEM)
+            val journal = File(dir, "reading-restore.json")
+            val bytes = Json.encodeToString(previous).toByteArray()
+            journal.writeBytes(bytes)
+            val service = ReadingBackups(context, db.library(), Preferences(base), ReaderSettingsStore(base), maxBytes = 4)
+            assertTrue(runCatching { service.restore(previous) }.exceptionOrNull() is IllegalArgumentException)
+            assertArrayEquals(bytes, journal.readBytes())
+            assertTrue(db.library().snapshot().books.isEmpty())
+            service.recover()
+            assertFalse(journal.exists())
+        } finally { db.close(); dir.deleteRecursively() }
+    }
+
     @Test fun interruptedFourFormatRestoreReplaysJournalWithoutOverwritingCurrentRecords() = runBlocking {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = File(base.cacheDir, "backup-journal-${System.nanoTime()}").apply { mkdirs() }

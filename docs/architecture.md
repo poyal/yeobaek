@@ -240,7 +240,7 @@ adb -s <테스트 기기> install -r app/build/outputs/apk/androidTest/debug/app
 adb -s <테스트 기기> shell am instrument -w -e class com.poyal.yeobaek.PdfEngineTest,com.poyal.yeobaek.PdfPersistenceTest,com.poyal.yeobaek.PdfViewTest com.poyal.yeobaek.debug.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-네이티브 의존성은 Maven의 `io.legere:pdfiumandroid:2.0.0`으로 고정했습니다. Apache·PDFium BSD 고지와 구성요소별 라이선스를 APK 자산에 포함했습니다. 64비트 네이티브 라이브러리의 ELF LOAD 정렬은 모두 16KB입니다. 16KB 페이지 크기의 OS 실행 및 실물 기기 성능·TalkBack 인수는 별도 검증이 남아 있습니다.
+네이티브 의존성은 Maven의 `io.legere:pdfiumandroid:2.0.1`으로 고정했습니다. Apache·PDFium BSD 고지와 구성요소별 라이선스를 APK 자산에 포함했습니다. 64비트 네이티브 라이브러리의 ELF LOAD 정렬은 모두 16KB입니다. 16KB 페이지 크기의 OS 실행 및 실물 기기 성능·TalkBack 인수는 별도 검증이 남아 있습니다.
 
 2026-10-14 검증: TXT 코어 9개와 앱 단위 테스트 19개, Lint, debug/release 빌드가 통과했습니다. ARM64 API 30·36 에뮬레이터에서 위 PDF 테스트 8개와 기존 TXT 저장 테스트 1개(각 9개)가 통과했습니다. 최적화 release APK는 약 40.0MiB이며 16KB ZIP 정렬 검사도 통과했습니다. 기존 TXT APK 약 22.2MiB 대비 네이티브 PDF 엔진으로 약 17.8MiB 증가했습니다.
 release 화면에서도 일반/반전 페이지, 검색 강조, 선택·복사, 책갈피, PDF 전체 화면 설정, 마지막 페이지 이동, 프로세스 재시작 후 이어 읽기, TXT/PDF 설정 메뉴 왕복을 확인했습니다.
@@ -273,7 +273,7 @@ python3 scripts/verify-pdf-load.py --serial emulator-5580
 
 `ImageSource`는 폴더와 압축의 페이지 목록·메타데이터·썸네일·타일 인터페이스를 통합합니다. 화면에 보이는 타일을 먼저 준비한 뒤, 세로 연속은 스크롤 방향으로 곧 보일 타일을, 좌우 넘김은 인접 페이지의 미리보기를 읽습니다. 표시할 페이지의 실측 크기·분할·자르기가 정해지면 미리보기와 타일을 같은 영역에 그립니다. 스크롤 중 주변 행의 높이가 바뀔 때 이미 표시한 행의 화면 좌표를 유지합니다. 압축 원본은 SHA-256을 계산하며 스트리밍 복사하고, 재열기는 원본과 캐시의 해시를 검증해 같은 파일을 재사용합니다. 이미지 저장소는 `noBackupFilesDir/reader-cache/images`에서 앱이 직접 관리하여 Android의 `cacheDir` 회수로 읽던 대용량 압축이 사라지지 않도록 합니다. 캐시 파일이 사라지거나 손상되면 원본에서 다시 준비합니다. 문서를 닫으면 비활성 캐시 한도 512MiB를 적용하므로 1GiB 압축은 다음 열기 때 다시 복사합니다. 일반 설정의 읽기 캐시 정리에도 포함됩니다. 압축 해제는 요청한 항목부터 디스크에 저장하며 순차 압축 스트림은 앞에서부터 읽습니다. 현재 파일 다음 항목은 같은 네이티브 핸들을 이어 사용합니다.
 
-`ImageWorkerService`는 문서마다 `bindIsolatedService`로 분리됩니다. 파일 디스크립터로 받은 자료만 읽고 별도 작업 스레드에서 libarchive 1.1.6 바인딩 및 Android 이미지 디코더를 실행합니다. 긴 작업 중에도 메인 메시지 처리기는 취소를 받아 해당 문서의 격리 프로세스를 종료할 수 있습니다. 다른 열린 문서의 프로세스에는 영향을 주지 않습니다. 네이티브 경로 문자셋은 UTF-8을 명시하며, 실제 출력 파일명에는 압축 내부 경로를 사용하지 않습니다.
+`ImageWorkerService`는 문서마다 `bindIsolatedService`로 분리됩니다. 파일 디스크립터로 받은 자료만 읽고 별도 작업 스레드에서 libarchive 3.8.11과 공식 Android JNI 바인딩 및 Android 이미지 디코더를 실행합니다. 긴 작업 중에도 메인 메시지 처리기는 취소를 받아 해당 문서의 격리 프로세스를 종료할 수 있습니다. 다른 열린 문서의 프로세스에는 영향을 주지 않습니다. 네이티브 경로 문자셋은 UTF-8을 명시하며, 실제 출력 파일명에는 압축 내부 경로를 사용하지 않습니다.
 
 지원 이미지는 JPG/JPEG·PNG·WebP·BMP·GIF이며 GIF는 첫 프레임입니다. EXIF 방향 8가지를 원본 좌표와 화면 좌표 사이의 행렬로 반영합니다. 영역 디코딩 가능 형식은 512×512 이하의 타일로 읽습니다. BMP/GIF 등 영역 디코딩이 불가능한 형식은 4메가픽셀·한 변 4096px 이내로 샘플링합니다. 이 형식의 아주 큰 이미지 확대는 원본 해상도보다 낮을 수 있습니다. 네이티브 디코더는 최근 3개만 유지합니다.
 

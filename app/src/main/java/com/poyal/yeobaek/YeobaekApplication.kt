@@ -16,6 +16,8 @@ class YeobaekApplication : Application() {
     val database by lazy { Room.databaseBuilder(this, LibraryDatabase::class.java, "library.db").addMigrations(LibraryDatabase.MIGRATION_1_2, LibraryDatabase.MIGRATION_2_3, LibraryDatabase.MIGRATION_3_4, LibraryDatabase.MIGRATION_4_5).build() }
     val readerSettings by lazy { ReaderSettingsStore(this) }
     val preferences by lazy { Preferences(this) }
+    val thumbnails by lazy { FolderThumbnails(this) }
+    val grantMutex = kotlinx.coroutines.sync.Mutex()
     val folders by lazy { FolderSource(contentResolver) }
     val texts by lazy { TextStore(File(cacheDir, "text")) }
 }

@@ -478,11 +478,11 @@ import java.util.Locale
         Rule()
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             PaperButton("읽기 캐시 정리", "clear_cache", Modifier.fillMaxWidth(), outlined = true, destructive = true, onClick = vm::clearCache)
-            Small("읽기 캐시만 정리합니다. 원본 파일과 독서 위치, 책갈피는 유지됩니다.")
+            Small("읽기 캐시와 폴더 미리보기를 정리합니다. 원본 파일과 독서 위치, 책갈피는 유지됩니다.")
         }
         Rule()
         if (confirm) {
-            Small("폴더 연결을 해제할까요? 독서 기록과 원본 파일은 유지됩니다.")
+            Small("폴더 연결을 해제할까요? 최근 읽기에 필요한 접근 권한과 독서 기록, 원본 파일은 유지됩니다.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PaperButton("취소", "disconnect_cancel", Modifier.weight(1f), true, onClick = { confirm = false })
                 PaperButton("연결 해제 확인", "disconnect_confirm", Modifier.weight(1f), destructive = true, onClick = { confirm = false; vm.disconnect() })

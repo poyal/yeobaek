@@ -10,7 +10,7 @@
 
 ### 도구 조합의 출발점
 
-현재 AGP 8.13.2 / Gradle 8.13 / Kotlin 2.2.21 / KSP 2.2.21-2.0.4 / JDK 17 / Compose BOM 2025.12.00을 사용합니다. `gradle/libs.versions.toml`과 Gradle Wrapper가 기준이며, 버전을 변경하면 SDK·의존성과 함께 빌드·실행 호환성을 다시 검증합니다.
+현재 AGP 8.13.2 / Gradle 8.14.8 / Kotlin 2.2.21 / KSP 2.2.21-2.0.4 / JDK 17 / Compose BOM 2025.12.00을 사용합니다. `gradle/libs.versions.toml`과 Gradle Wrapper가 기준이며, 버전을 변경하면 SDK·의존성과 함께 빌드·실행 호환성을 다시 검증합니다.
 
 - Gradle Wrapper와 배포 ZIP의 SHA-256을 버전 관리합니다.
 - 의존성 저장소는 settings에서 중앙 관리하고 불필요한 저장소를 추가하지 않습니다.
@@ -19,6 +19,8 @@
 - debug는 독립 applicationId 접미사 `.debug`를 사용하여 개인 독서 기록과 검사 데이터를 분리합니다.
 - release는 코드·리소스 최적화를 적용한 상태로도 검사합니다.
 - SDK·JDK 경로는 개발 환경 설정으로 두고 개인 경로를 저장소에 고정하지 않습니다.
+
+압축 엔진은 공식 Android 래퍼와 libarchive를 고정 커밋에서 빌드합니다. 처음 체크아웃하거나 버전을 변경한 뒤 `git submodule update --init --recursive`를 실행하세요. Android SDK에 플랫폼 36, NDK 30.0.16248370, CMake 3.22.1을 설치하고 GNU patch를 PATH에 두세요. Windows 체크아웃은 심볼릭 링크를 지원해야 하며, 최초 복제에 `git -c core.symlinks=true clone --recurse-submodules`를 사용할 수 있습니다. Windows에서는 Git for Windows의 `usr/bin/patch.exe`를 사용할 수 있습니다.
 
 ### 빌드 진입점
 

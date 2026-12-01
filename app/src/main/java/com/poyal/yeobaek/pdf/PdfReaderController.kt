@@ -11,7 +11,7 @@ data class PdfSearchState(val query: String = "", val running: Boolean = false, 
     val noText: Boolean = false, val error: String? = null)
 
 class PdfReaderController(private val scope: CoroutineScope, private val dao: LibraryDao, private val cache: File,
-    private val error: (String) -> Unit) {
+    private val activate: suspend (Book) -> Long = dao::activate, private val error: (String) -> Unit) {
     var opened: OpenPdf? = null; private set
     val zoomReset = MutableStateFlow(0L)
     fun resetZoom() { zoomReset.value++ }
@@ -42,7 +42,7 @@ class PdfReaderController(private val scope: CoroutineScope, private val dao: Li
         activating = true
         scope.launch {
             try {
-                val next = dao.activate(doc.book)
+                val next = activate(doc.book)
                 if (opened?.token != doc.token) { dao.consumeRevision(next); return@launch }
                 revision = next; dirty = true; flush()
             } catch (e: CancellationException) { throw e }

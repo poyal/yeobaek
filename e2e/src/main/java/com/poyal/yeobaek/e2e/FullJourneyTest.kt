@@ -37,6 +37,31 @@ class FullJourneyTest {
         j.find("file_01-short.txt")
     }
 
+    @Test fun S01_treeGrantIsReleasedAfterItsLastReference() = j.step("S01-tree-permission") {
+        fun hasReadGrant() = j.shell("dumpsys activity permissions").split("UriPermission{").any { grant ->
+            grant.lineSequence().first().contains("YeobaekQA") &&
+                grant.contains("targetPkg=${j.pkg}\n") && grant.contains("persisted=0x1")
+        }
+        fun disconnect() {
+            j.click("nav_settings"); j.click("settings_general")
+            j.find("disconnect", "general_settings_options").click(); j.click("disconnect_confirm")
+            j.click("page_back"); j.click("nav_folder"); j.node("connect_folder")
+        }
+        j.connect()
+        j.await("Missing home grant") { hasReadGrant() }
+        disconnect()
+        j.await("Unused home grant retained") { !hasReadGrant() }
+
+        j.connect()
+        j.open("01-short.txt", "reader"); j.close("reader")
+        disconnect()
+        assertTrue(hasReadGrant())
+        j.click("nav_recent"); j.click("recent_01-short.txt"); j.ready("reader"); j.close("reader")
+        j.click("nav_recent"); j.click("manage_01-short.txt")
+        j.text("독서 기록 관리").click(); j.click("forget_confirm")
+        j.await("Forgotten book retained its grant") { !hasReadGrant() }
+    }
+
     @Test fun S01_filenameSearchAndSortStayWithinTheConnectedFolder(): Unit = j.step("S01-search-sort") {
         j.connect(); j.find("folder_search").text = ".txt"
         j.find("file_01-short.txt"); j.find("file_02-story.txt")
