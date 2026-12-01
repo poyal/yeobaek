@@ -84,11 +84,11 @@ import java.time.format.DateTimeFormatter
             Rule()
             Small("본문 글꼴 · Noto Serif KR\nSIL Open Font License 1.1\n폰트 라이선스 원문은 앱에 함께 포함되어 있어요.")
             Rule()
-            Small("PDF 엔진 · PdfiumAndroidKt 2.0.0 · PDFium\nApache License 2.0 · BSD 및 구성요소별 라이선스\n라이선스 원문은 앱에 함께 포함되어 있어요.")
+            Small("PDF 엔진 · PdfiumAndroidKt 2.0.1 · PDFium\nApache License 2.0 · BSD 및 구성요소별 라이선스\n라이선스 원문은 앱에 함께 포함되어 있어요.")
             Rule()
             Small("EPUB 엔진 · Readium Kotlin 3.1.2\nBSD 3-Clause · jsoup MIT 및 구성요소별 라이선스\n라이선스 원문은 앱에 함께 포함되어 있어요.")
             Rule()
-            Small("이미지 압축 엔진 · libarchive-android 1.1.6\n이미지 회전 정보 · AndroidX ExifInterface 1.4.1\nApache License 2.0 · BSD 및 구성요소별 라이선스\n라이선스 원문은 앱에 함께 포함되어 있어요.")
+            Small("이미지 압축 엔진 · libarchive 3.8.11 · libarchive-android\n이미지 회전 정보 · AndroidX ExifInterface 1.4.1\nApache License 2.0 · BSD 및 구성요소별 라이선스\n라이선스 원문은 앱에 함께 포함되어 있어요.")
         }
     }
 }
