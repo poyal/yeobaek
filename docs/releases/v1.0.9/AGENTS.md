@@ -47,3 +47,11 @@ Android 16 전용 AVD에서 합성 TXT를 크기별로 한 번씩 열어 스크�
 2026년 11월 30일 21시 32분 48초 KST에 v1.0.9를 GitHub 최신 정식 릴리즈로 공개했습니다. 릴리즈 ID는 `463345453`, APK 첨부 ID는 `812606079`, 체크섬 첨부 ID는 `812606081`입니다. 인증된 초안과 로그인 없는 공개 주소에서 각각 두 파일을 다시 받았습니다. 파일명·바이트 수·SHA-256이 로컬 고정 파일 및 GitHub 첨부 정보와 일치했습니다. [APK](https://github.com/poyal/yeobaek/releases/download/v1.0.9/yeobaek-1.0.9.apk) · [체크섬](https://github.com/poyal/yeobaek/releases/download/v1.0.9/yeobaek-1.0.9.sha256)
 
 공개 후 두 전용 기기의 **설정 → 업데이트 → 업데이트 확인**에서 공식 GitHub 릴리즈를 조회했습니다. Android 11의 v1.0.8에서는 “여백 1.0.9 업데이트가 있어요.”, Android 16의 v1.0.9에서는 “최신 버전을 사용하고 있어요.”가 표시됐습니다.
+
+## 2026-12-01 배포 후 보안 점검
+
+공개 APK를 다시 받아 SHA-256과 v2 서명 인증서를 위 배포 기록과 대조했습니다. Android 16에서 공개 v1.0.8의 앱 내 다운로드와 시스템 설치 확인을 거쳐 v1.0.9로 업데이트했습니다. 단위 검사 72개, 호스트 검사 16개가 통과했고 release Lint는 오류 0개와 경고 63개였습니다.
+
+Android 11·16의 x86_64 전용 AVD에서 각각 공개 release 외부 앱 연동·복원 검사 5개와 debug 백업·뷰어·업데이트 통합 검사 21개가 통과했습니다. 실행별 누락·생략·중복은 0개였습니다. PDF 프로세스가 교체된 뒤 위치와 책갈피가 복원됐고, 합성 원본 44개의 실행 전후 해시가 두 기기에서 일치했습니다.
+
+배포된 4개 ABI의 압축 엔진은 libarchive 3.8.1이며, 사용 중인 7z 리더에는 이후 보안 수정이 있습니다. 빌드 도구 Gradle 8.13도 저장소 처리 보안 공지의 영향 범위에 해당합니다. PDF·EPUB 원본 복사 시 수신량·여유 공간 검사 누락을 소스에서 확인했습니다. Android 16에서는 시작 폴더를 해제하고 프로세스를 종료한 뒤에도 OS 영속 읽기 권한이 남았습니다. ARM 실기기 실행과 네이티브 오류의 동적 재현은 미실행입니다. [libarchive 보안 수정](https://github.com/libarchive/libarchive/releases/tag/v3.8.3) · [Gradle 보안 공지](https://github.com/gradle/gradle/security/advisories/GHSA-j5m7-59rp-24f5)
