@@ -13,6 +13,9 @@
 
 | 버전 | 사용자 매뉴얼 | AI용 최종 검증 | 패치노트 |
 | --- | --- | --- | --- |
+| v1.0.11 | [README](releases/v1.0.11/README.md) | [AGENTS](releases/v1.0.11/AGENTS.md) | [GitHub](https://github.com/poyal/yeobaek/releases/tag/v1.0.11) |
+| v1.0.10 | [README](releases/v1.0.10/README.md) | [AGENTS](releases/v1.0.10/AGENTS.md) | [GitHub](https://github.com/poyal/yeobaek/releases/tag/v1.0.10) |
+| v1.0.9 | [README](releases/v1.0.9/README.md) | [AGENTS](releases/v1.0.9/AGENTS.md) | [GitHub](https://github.com/poyal/yeobaek/releases/tag/v1.0.9) |
 | v1.0.8 | [README](releases/v1.0.8/README.md) | [AGENTS](releases/v1.0.8/AGENTS.md) | [GitHub](https://github.com/poyal/yeobaek/releases/tag/v1.0.8) |
 | v1.0.7 | [README](releases/v1.0.7/README.md) | [AGENTS](releases/v1.0.7/AGENTS.md) | [GitHub](https://github.com/poyal/yeobaek/releases/tag/v1.0.7) |
 | v1.0.6 | [README](releases/v1.0.6/README.md) | [AGENTS](releases/v1.0.6/AGENTS.md) | [GitHub](https://github.com/poyal/yeobaek/releases/tag/v1.0.6) |
