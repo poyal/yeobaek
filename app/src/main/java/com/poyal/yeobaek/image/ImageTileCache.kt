@@ -8,6 +8,11 @@ import android.util.LruCache
 
 internal sealed interface ImageRaster {
     val page: Int
+    val byteBudget: Long
+        get() = when (this) {
+            is Preview -> 192L * 192 * 4
+            is Tile -> w.toLong() * h * 4
+        }
 
     data class Preview(override val page: Int) : ImageRaster
     data class Tile(override val page: Int, val pw: Int, val ph: Int, val x: Int, val y: Int,

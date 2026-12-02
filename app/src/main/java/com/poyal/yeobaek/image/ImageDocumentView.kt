@@ -101,6 +101,12 @@ class ImageDocumentView(context: Context) : View(context) {
     private val failures = mutableMapOf<Int, String>()
     private var reportedFailure: Int? = null
     private var scrollDirection = 1
+    private var lastDragEvent = 0L
+    private var dragSpeed = 0f // physical pixels per second
+    private val dragPaused = Runnable {
+        dragSpeed = 0f
+        invalidate()
+    }
     private var emptySince = -1L
     private val waitingTimer = Runnable { invalidate() }
     private var waiting = false
@@ -131,7 +137,13 @@ class ImageDocumentView(context: Context) : View(context) {
         } else performClick()
     }
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
-        override fun onDown(e: MotionEvent): Boolean { scroller.forceFinished(true); return true }
+        override fun onDown(e: MotionEvent): Boolean {
+            scroller.forceFinished(true)
+            dragSpeed = 0f
+            lastDragEvent = e.eventTime
+            invalidate()
+            return true
+        }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
             if (!disposed && touchGuard.isTap(e.downTime)) tap(e)
             return true
@@ -150,10 +162,17 @@ class ImageDocumentView(context: Context) : View(context) {
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (!touchGuard.multiplePointers && !scales.isInProgress) {
                 unmeasuredPosition = null
-                if (preferences.mode == ImageMode.VERTICAL && abs(dy) > abs(dx)) {
-                    scrollDirection = if (dy > 0) 1 else -1
-                }
+                val previous = scroll
                 scroll = (scroll + dy).coerceIn(0f, maxScroll())
+                if (preferences.mode == ImageMode.VERTICAL) {
+                    val distance = scroll - previous
+                    if (distance != 0f) scrollDirection = if (distance > 0) 1 else -1
+                    val elapsed = (e2.eventTime - lastDragEvent).coerceAtLeast(1L)
+                    dragSpeed = abs(distance) * 1000f / elapsed
+                    lastDragEvent = e2.eventTime
+                    removeCallbacks(dragPaused)
+                    if (dragSpeed >= height) postDelayed(dragPaused, 100L)
+                }
                 val overflow = (if (preferences.mode == ImageMode.VERTICAL && rowPages.isNotEmpty()) widths[pageOf(slotAt(scroll))] * zoom else groupWidth) - width
                 if (overflow > 0f) pan = (pan + dx / overflow).coerceIn(0f, 1f)
                 changed(reportImmediately = false)
@@ -164,6 +183,7 @@ class ImageDocumentView(context: Context) : View(context) {
             if (touchGuard.multiplePointers) return false
             if (scales.isInProgress || abs(vx) > abs(vy)) return false
             lastFlingY = 0
+            if (preferences.mode == ImageMode.VERTICAL && vy != 0f) scrollDirection = if (vy < 0) 1 else -1
             scroller.fling(0, 0, 0, -vy.toInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
             postInvalidateOnAnimation()
             return true
@@ -174,6 +194,7 @@ class ImageDocumentView(context: Context) : View(context) {
         private var previousY = 0f
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
             pinched = true
+            dragSpeed = 0f
             pinchResolution = ceil(zoom * 2) / 2
             previousX = detector.focusX
             previousY = detector.focusY
@@ -349,6 +370,7 @@ class ImageDocumentView(context: Context) : View(context) {
     }
     fun move(value: ImageLocator) {
         if (pages.isEmpty()) return
+        dragSpeed = 0f
         scroller.forceFinished(true); pending = value.constrained(pages); zoom = pending!!.zoom; focus = pending!!.page
         layoutPages(); restore(); changed()
     }
@@ -413,6 +435,7 @@ class ImageDocumentView(context: Context) : View(context) {
             slotAt(scroll - topPad)..slotAt(scroll + height - topPad)
         val screen = RectF(0f, 0f, width.toFloat(), height.toFloat())
         val needed = linkedSetOf<Tile>()
+        val visibleScene = linkedSetOf<Tile>()
         val requests = linkedSetOf<ImageRaster>()
         var first = -1
         var last = -1
@@ -420,6 +443,9 @@ class ImageDocumentView(context: Context) : View(context) {
         var geometryReady = true
         var failedPage: Int? = null
         val resolution = pinchResolution ?: (ceil(zoom * 2) / 2)
+        val vertical = preferences.mode == ImageMode.VERTICAL && pinchResolution == null
+        val speed = if (!vertical) 0f else if (!scroller.isFinished) scroller.currVelocity else dragSpeed
+        val fast = vertical && speed >= height
         paint.color = Color.WHITE
         paint.colorFilter = if (preferences.inverted) inversion else null
 
@@ -459,10 +485,13 @@ class ImageDocumentView(context: Context) : View(context) {
                 continue
             }
             val preview = Preview(page)
-            if (!hasPixels || !measured || needsCrop || (pinchResolution != null && exact.any { cache.get(it) == null })) {
+            if ((!hasPixels && !fast) || !measured || needsCrop || (pinchResolution != null && exact.any { cache.get(it) == null })) {
                 val bitmap = cache.get(preview)
                 if (bitmap == null) requests.add(preview)
                 else if (needsCrop) prepareCrop(page, bitmap)
+            }
+            if (fast && exact.any { cache.get(it) == null }) {
+                visibleScene.addAll(viewportTiles(page, full, viewport, c, resolution * SCENE_SCALE))
             }
             if (pinchResolution == null) needed.addAll(exact)
         }
@@ -480,17 +509,14 @@ class ImageDocumentView(context: Context) : View(context) {
         visible = needed
         visibleGeometryReady = geometryReady && failedPage == null
         val complete = geometryReady && needed.isNotEmpty() && needed.all { cache.get(it) != null }
-        for (tile in needed) if (cache.get(tile) == null) requests.add(tile)
+        for (tile in if (fast) visibleScene else needed) if (cache.get(tile) == null) requests.add(tile)
         val prefetch = linkedSetOf<ImageRaster>()
-        if (complete && failedPage == null) {
-            if (preferences.mode == ImageMode.VERTICAL) {
-                val visibleBytes = needed.sumOf { it.w.toLong() * it.h * 4 }
-                verticalPrefetch(resolution, cache.maxSize() - visibleBytes, prefetch)
-            } else {
-                val adjacent = if (scrollDirection > 0) last + 1 else first - 1
-                if (adjacent in pages.indices && adjacent !in failures && cache.get(Preview(adjacent)) == null)
-                    prefetch.add(Preview(adjacent))
-            }
+        if (vertical && failedPage == null && (fast || complete)) {
+            verticalPrefetch(resolution, speed, fast, visibleScene, prefetch)
+        } else if (preferences.mode == ImageMode.PAGED && complete && failedPage == null) {
+            val adjacent = if (scrollDirection > 0) last + 1 else first - 1
+            if (adjacent in pages.indices && adjacent !in failures && cache.get(Preview(adjacent)) == null)
+                prefetch.add(Preview(adjacent))
         }
         schedule(doc, requests, prefetch)
         val endTop = when {
@@ -510,35 +536,62 @@ class ImageDocumentView(context: Context) : View(context) {
             area.left + (1 - crop.left) * w, area.top + (1 - crop.top) * h)
     }
 
-    private fun verticalPrefetch(resolution: Float, spareBytes: Long, requests: MutableSet<ImageRaster>) {
-        val ahead = min(height / 2f, 512f)
-        val band = if (scrollDirection > 0) RectF(0f, height.toFloat(), width.toFloat(), height + ahead)
-            else RectF(0f, -ahead, width.toFloat(), 0f)
-        val rows = slotAt(scroll + band.top - topPad)..slotAt(scroll + band.bottom - topPad)
-        var remaining = spareBytes
-        for (slot in if (scrollDirection > 0) rows else rows.reversed()) {
-            val page = pageOf(slot)
-            val area = rect(slot)
-            val viewport = RectF(area)
-            if (page in failures || !viewport.intersect(band)) continue
-            if (!pages[page].measured || needsAutoCrop(page)) {
-                val preview = Preview(page)
-                val bitmap = cache.get(preview)
-                if (bitmap == null && remaining >= 192 * 192 * 4) {
-                    requests.add(preview)
-                    remaining -= 192 * 192 * 4
-                } else if (bitmap != null && needsAutoCrop(page)) prepareCrop(page, bitmap)
-                continue
-            }
-            val crop = crop(page, halfOf(slot))
-            val tiles = viewportTiles(page, fullImageRect(area, crop), viewport, crop, resolution)
-            for (tile in if (scrollDirection > 0) tiles else tiles.asReversed()) {
-                if (tile in visible) continue
-                remaining -= tile.w.toLong() * tile.h * 4
-                if (remaining < 0) return
-                if (cache.get(tile) == null) requests.add(tile)
+    private fun verticalPrefetch(resolution: Float, speed: Float, fast: Boolean, visibleScene: Set<Tile>,
+        requests: MutableSet<ImageRaster>) {
+        val reserved = HashSet<ImageRaster>()
+        // At fling speed reserve only the detail that actually exists. Reserving
+        // every possible sharp tile can exhaust a small heap before any lookahead.
+        if (fast) visible.filterTo(reserved) { cache.get(it) != null } else reserved.addAll(visible)
+        reserved.addAll(visibleScene)
+        val visibleBytes = reserved.sumOf { it.byteBudget }
+        var remaining = min(cache.maxSize() / 2L, cache.maxSize() - visibleBytes)
+
+        fun reserve(key: ImageRaster): Boolean {
+            if (!reserved.add(key)) return true
+            remaining -= key.byteBudget
+            if (remaining < 0) return false
+            val bitmap = cache.get(key)
+            if (bitmap == null) requests.add(key)
+            else if (key is Preview && needsAutoCrop(key.page)) prepareCrop(key.page, bitmap)
+            return true
+        }
+
+        fun fillBand(ahead: Float, scale: Float) {
+            if (remaining <= 0L) return
+            val band = if (scrollDirection > 0) RectF(0f, height.toFloat(), width.toFloat(), height + ahead)
+                else RectF(0f, -ahead, width.toFloat(), 0f)
+            // Extremely short strips can put thousands of rows inside four screens.
+            val first = slotAt(scroll + band.top - topPad)
+            val last = slotAt(scroll + band.bottom - topPad)
+            val rows = if (scrollDirection > 0) first..min(last, first + MAX_LOOKAHEAD_ROWS - 1)
+                else last downTo max(first, last - MAX_LOOKAHEAD_ROWS + 1)
+            for (slot in rows) {
+                val page = pageOf(slot)
+                val area = rect(slot)
+                val viewport = RectF(area)
+                if (page in failures || !viewport.intersect(band)) continue
+                if (!pages[page].measured || needsAutoCrop(page)) {
+                    if (!reserve(Preview(page))) return
+                    continue
+                }
+                val crop = crop(page, halfOf(slot))
+                val tiles = viewportTiles(page, fullImageRect(area, crop), viewport, crop, scale)
+                for (tile in if (scrollDirection > 0) tiles else tiles.asReversed()) {
+                    if (!reserve(tile)) return
+                }
             }
         }
+
+        // Keep the next scenes ready even before the first flick. A fast fling can use
+        // up to half a second of travel, bounded by four screens and the spare cache.
+        val ahead = (speed * .5f).coerceIn(height * 2f, height * 4f)
+        fillBand(ahead, resolution * SCENE_SCALE)
+        // A fast device can finish the scene queue before the next scroll frame.
+        // Spend that time sharpening the current view and its approaching edge.
+        if (fast) for (tile in visible) {
+            if (!reserve(tile)) return
+        }
+        fillBand(height * .5f, resolution)
     }
 
     private fun viewportTiles(page: Int, full: RectF, viewport: RectF, crop: CropRect, resolution: Float): List<Tile> {
@@ -586,7 +639,9 @@ class ImageDocumentView(context: Context) : View(context) {
                     catch (e: Exception) { failures[key.page] = e.message ?: "이미지를 읽지 못했습니다." }
                     // A completed offscreen tile is already usable on the next scroll frame.
                     // Only metadata/previews or a visible result need to redraw the viewport.
-                    if (key is Preview || activePrefetch == null || key in foreground) postInvalidateOnAnimation()
+                    if (key is Preview || activePrefetch == null || key in foreground || (key is Tile && key in visible)) {
+                        postInvalidateOnAnimation()
+                    }
                 }
             } finally {
                 activePrefetch = null
@@ -681,7 +736,11 @@ class ImageDocumentView(context: Context) : View(context) {
         if (event.pointerCount > 1) touchGuard.multiple()
         parent?.requestDisallowInterceptTouchEvent(true)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) touching = true
-        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) touching = false
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+            touching = false
+            dragSpeed = 0f
+            removeCallbacks(dragPaused)
+        }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y; pinched = false }
         if (event.pointerCount > 1) pinched = true
         if (preferences.pinchZoom) scales.onTouchEvent(event); gestures.onTouchEvent(event)
@@ -707,6 +766,11 @@ class ImageDocumentView(context: Context) : View(context) {
         }
         return super.performAccessibilityAction(action, arguments)
     }
-    fun dispose() { if (!disposed) { touchGuard.clear(); doubleTapPending = false; disposed = true; removeCallbacks(waitingTimer); scope.cancel(); cache.evictAll(); scroller.forceFinished(true) } }
+    fun dispose() { if (!disposed) { touchGuard.clear(); doubleTapPending = false; disposed = true; removeCallbacks(dragPaused); removeCallbacks(waitingTimer); scope.cancel(); cache.evictAll(); scroller.forceFinished(true) } }
     override fun onDetachedFromWindow() { super.onDetachedFromWindow(); dispose() }
+
+    private companion object {
+        const val SCENE_SCALE = .5f
+        const val MAX_LOOKAHEAD_ROWS = 32
+    }
 }

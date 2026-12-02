@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.net.Uri
 import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -12,6 +13,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.test.platform.app.InstrumentationRegistry
+import com.poyal.yeobaek.data.DocumentEntry
+import com.poyal.yeobaek.data.FolderSource
 import com.poyal.yeobaek.image.*
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -53,6 +56,10 @@ class ImageScrollTest {
             }
         }
         source = runBlocking { ImageSource.archive(context, ImageStore(directory), { archive.inputStream() }) }
+        show(preferences, initial)
+    }
+
+    private fun show(preferences: ImagePreferences, initial: ImageLocator = ImageLocator()) {
         compose.setContent { AndroidView(factory = { ctx -> ImageDocumentView(ctx).also {
             view = it
             it.setContentInsets(0, 0)
@@ -178,6 +185,81 @@ class ImageScrollTest {
             } }
         } finally {
             compose.runOnUiThread { touch(MotionEvent.ACTION_CANCEL, down, .04f) }
+        }
+    }
+
+    @Test fun fastDragShowsPreparedScenesAcrossArchivePages() = checkFirstFrame(tallFolderImage = false)
+
+    @Test fun fastDragShowsPreparedSectionsOfTallFolderImage() = checkFirstFrame(tallFolderImage = true)
+
+    private fun openScrollFixture(tallFolderImage: Boolean) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        directory = File(context.cacheDir, "strip-prefetch-test").apply { mkdirs() }
+        val store = ImageStore(directory)
+        val image = Bitmap.createBitmap(512, if (tallFolderImage) 8192 else 512, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        canvas.drawColor(Color.RED)
+        val paint = Paint().apply { color = Color.BLUE }
+        for (x in 0 until image.width step 24) {
+            canvas.drawRect(x.toFloat(), 0f, x + 12f, image.height.toFloat(), paint)
+        }
+        val file = File(directory, "stripes.png")
+        file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        image.recycle()
+        source = runBlocking {
+            if (tallFolderImage) {
+                val entry = DocumentEntry("strip", Uri.fromFile(file).toString(), file.name, false,
+                    file.length(), file.lastModified(), "image/png")
+                ImageSource.folder(context, store, listOf(entry), FolderSource(context.contentResolver))
+            } else {
+                val archive = File(directory, "stripes.cbz")
+                ZipOutputStream(archive.outputStream()).use { zip ->
+                    repeat(16) { index ->
+                        zip.putNextEntry(ZipEntry("$index.png"))
+                        file.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+                ImageSource.archive(context, store, { archive.inputStream() })
+            }
+        }
+        show(ImagePreferences())
+    }
+
+    private fun checkFirstFrame(tallFolderImage: Boolean) {
+        openScrollFixture(tallFolderImage)
+        compose.waitUntil(15_000) { compose.runOnUiThread {
+            scan(.5f)
+            view.renderStatus().let { it.visible > 0 && it.complete == it.visible && it.queued == 0 }
+        } }
+
+        // Two quick drags in one UI turn. No decode can be delivered between moving
+        // and sampling the new bottom edge, so these pixels must already be prepared.
+        val down = SystemClock.uptimeMillis()
+        try {
+            compose.runOnUiThread {
+                repeat(2) { i ->
+                    touch(MotionEvent.ACTION_DOWN, down, .95f)
+                    touch(MotionEvent.ACTION_MOVE, down, .25f)
+                    if (i == 0) touch(MotionEvent.ACTION_CANCEL, down, .25f)
+                }
+                val position = view.locator()
+                assertTrue(if (tallFolderImage) position.y > .05f else position.page > 0)
+                val pixels = scan(.90f)
+                assertTrue("Missing red stripe on first frame", pixels.any { Color.red(it) - Color.blue(it) > 160 })
+                assertTrue("Missing blue stripe on first frame", pixels.any { Color.blue(it) - Color.red(it) > 160 })
+                val status = view.renderStatus()
+                assertTrue(status.cacheBytes <= status.cacheLimit)
+            }
+            val slowed = SystemClock.uptimeMillis()
+            compose.waitUntil(5_000) { compose.runOnUiThread {
+                val y = .25f - (SystemClock.uptimeMillis() - slowed) * .00004f
+                touch(MotionEvent.ACTION_MOVE, down, y)
+                scan(.90f)
+                view.renderStatus().let { it.visible > 0 && it.complete == it.visible }
+            } }
+        } finally {
+            compose.runOnUiThread { touch(MotionEvent.ACTION_CANCEL, down, .05f) }
         }
     }
 
