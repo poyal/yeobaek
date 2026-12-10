@@ -92,6 +92,7 @@ class ImageDocumentView(context: Context) : View(context) {
     private val inversion = ColorMatrixColorFilter(PDF_INVERSION)
     private val scroller = OverScroller(context)
     private var lastFlingY = 0
+    private var edgeFlingStoppedAt = -1L
     private val cache = ImageTileCache()
     private var queue = linkedSetOf<ImageRaster>()
     private var rendering = false
@@ -132,6 +133,9 @@ class ImageDocumentView(context: Context) : View(context) {
     private val touchGuard = ReaderTouchGuard(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
     private var doubleTapPending = false
     private fun tap(e: MotionEvent) {
+        // The filename and padding around the Compose button belong to the end action too.
+        val end = endActionTop()
+        if (end != null && e.y >= end && e.y < end + endActionHeight) return
         if (preferences.tapToTurn && preferences.mode == ImageMode.PAGED && zoom <= 1.01f && (e.x < width * .25f || e.x > width * .75f)) {
             turn((if (e.x > width * .75f) 1 else -1) * (if (preferences.direction == ImageDirection.LTR) 1 else -1))
         } else performClick()
@@ -160,6 +164,7 @@ class ImageDocumentView(context: Context) : View(context) {
         }
         override fun onLongPress(e: MotionEvent) { touchGuard.reject() }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            touchGuard.reject()
             if (!touchGuard.multiplePointers && !scales.isInProgress) {
                 unmeasuredPosition = null
                 val previous = scroll
@@ -180,6 +185,7 @@ class ImageDocumentView(context: Context) : View(context) {
             return true
         }
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+            touchGuard.reject()
             if (touchGuard.multiplePointers) return false
             if (scales.isInProgress || abs(vx) > abs(vy)) return false
             lastFlingY = 0
@@ -341,7 +347,7 @@ class ImageDocumentView(context: Context) : View(context) {
         val localX = ((p.x - c.left) / c.width).coerceIn(0f, 1f)
         val localY = ((p.y - c.top) / c.height).coerceIn(0f, 1f)
         if (preferences.mode == ImageMode.VERTICAL) {
-            scroll = if (p.completed) maxScroll() else (pageStart(slot) + heights[p.page] * zoom * localY).coerceIn(0f, maxScroll())
+            scroll = (pageStart(slot) + heights[p.page] * zoom * localY).coerceIn(0f, maxScroll())
             val w = widths[p.page] * zoom
             pan = if (w > width) (localX * w / (w - width)).coerceIn(0f, 1f) else 0f
         } else {
@@ -363,10 +369,16 @@ class ImageDocumentView(context: Context) : View(context) {
         val r = rect(slot)
         val c = crop(page, half)
         val savedHalf = if (half < 0 && page == focus && !pages[page].measured) segment else half
+        val completed = if (preferences.mode == ImageMode.VERTICAL) {
+            val finalRow = rowPages.lastIndex
+            // A tall final page can still have plenty of scroll remaining. Short pages can
+            // be fully visible while the reading anchor is on the preceding page.
+            pages.last().measured && (slot == finalRow || total <= scroll + contentHeight + 1f ||
+                pageStart(finalRow) <= scroll + contentHeight / 2f)
+        } else lastSpread && currentGroup.all { pages[it].measured }
         return ImageLocator(page, pages[page].key, c.left + (-r.left / r.width()).coerceIn(0f, 1f) * c.width,
             c.top + ((topPad - r.top + readingScroll - scroll) / r.height()).coerceIn(0f, 1f) * c.height, zoom,
-            if (preferences.mode == ImageMode.VERTICAL) scroll >= contentEndScroll() - 1 && (pages[page].measured || !splitEnabled())
-            else group().last() == pages.lastIndex && scroll >= maxScroll() - 1 && (!split(page) || segment != firstHalf()), savedHalf)
+            completed, savedHalf)
     }
     fun move(value: ImageLocator) {
         if (pages.isEmpty()) return
@@ -519,14 +531,15 @@ class ImageDocumentView(context: Context) : View(context) {
                 prefetch.add(Preview(adjacent))
         }
         schedule(doc, requests, prefetch)
-        val endTop = when {
-            !ready || !geometryReady || failedPage != null -> null
-            lastSpread -> (topPad + contentHeight).roundToInt()
-            preferences.mode == ImageMode.VERTICAL && pages.last().measured ->
-                (topPad + total - scroll).roundToInt().takeIf { it <= height - bottomPad + 1 }
-            else -> null
-        }
-        onEndActionTop(endTop)
+        onEndActionTop(endActionTop())
+    }
+
+    private fun endActionTop(): Int? = when {
+        widths.isEmpty() -> null
+        lastSpread && currentGroup.all { pages[it].measured } -> (topPad + contentHeight).roundToInt()
+        preferences.mode == ImageMode.VERTICAL ->
+            (topPad + total - scroll).roundToInt().takeIf { it < height }
+        else -> null
     }
 
     private fun fullImageRect(area: RectF, crop: CropRect): RectF {
@@ -690,8 +703,10 @@ class ImageDocumentView(context: Context) : View(context) {
         if (scales.isInProgress || (deferredPages == null && deferredCrops.isEmpty())) return
         val position = locator()
         // Keep the first already-drawn row in place when an earlier provisional row changes height.
-        val anchor = if (preferences.mode == ImageMode.VERTICAL && rowPages.isNotEmpty() &&
-            pending == null && unmeasuredPosition == null && !position.completed) {
+        val atBottom = preferences.mode == ImageMode.VERTICAL && pending == null && unmeasuredPosition == null &&
+            scroll > 0f && scroll >= maxScroll() - 1f
+        val anchor = if (!atBottom && preferences.mode == ImageMode.VERTICAL && rowPages.isNotEmpty() &&
+            pending == null && unmeasuredPosition == null) {
             (slotAt(scroll)..slotAt(scroll + height)).firstOrNull { slot ->
                 val page = pageOf(slot)
                 pages[page].measured && !needsAutoCrop(page)
@@ -707,7 +722,8 @@ class ImageDocumentView(context: Context) : View(context) {
         pending = position
         layoutPages()
         restore()
-        if (anchorPage != null) scroll = (pageStart(slotOf(anchorPage, anchorHalf)) - anchorOffset).coerceIn(0f, maxScroll())
+        if (atBottom) scroll = maxScroll()
+        else if (anchorPage != null) scroll = (pageStart(slotOf(anchorPage, anchorHalf)) - anchorOffset).coerceIn(0f, maxScroll())
         changed(reportImmediately = idle)
     }
     override fun computeScroll() {
@@ -717,7 +733,10 @@ class ImageDocumentView(context: Context) : View(context) {
             if (next != scroll) unmeasuredPosition = null
             lastFlingY = scroller.currY
             scroll = next.coerceIn(0f, maxScroll())
-            if (scroll != next) scroller.forceFinished(true)
+            if (scroll != next) {
+                scroller.forceFinished(true)
+                edgeFlingStoppedAt = SystemClock.uptimeMillis()
+            }
             changed(reportImmediately = scroller.isFinished)
             postInvalidateOnAnimation()
         }
@@ -725,7 +744,12 @@ class ImageDocumentView(context: Context) : View(context) {
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> touchGuard.begin(event.downTime, event.x, event.y, !scroller.isFinished)
+            MotionEvent.ACTION_DOWN -> {
+                val stoppingAtEdge = edgeFlingStoppedAt >= 0 &&
+                    event.eventTime - edgeFlingStoppedAt in 0..ViewConfiguration.getTapTimeout().toLong()
+                touchGuard.begin(event.downTime, event.x, event.y, !scroller.isFinished || stoppingAtEdge)
+                edgeFlingStoppedAt = -1L
+            }
             MotionEvent.ACTION_MOVE -> {
                 for (i in 0 until event.historySize) touchGuard.move(event.getHistoricalX(i), event.getHistoricalY(i))
                 touchGuard.move(event.x, event.y)

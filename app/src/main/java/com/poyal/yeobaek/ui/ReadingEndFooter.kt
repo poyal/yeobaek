@@ -18,21 +18,21 @@ import com.poyal.yeobaek.AppViewModel
 import com.poyal.yeobaek.ReadingEnd
 
 @Composable
-internal fun ReadingEndFooter(vm: AppViewModel, token: String, modifier: Modifier = Modifier, visible: Boolean = true, paged: Boolean = false) {
+internal fun ReadingEndFooter(vm: AppViewModel, token: String, modifier: Modifier = Modifier, visible: Boolean = true,
+                             reserveSpace: Boolean = false, preload: Boolean = false) {
     val state by vm.ui.collectAsStateWithLifecycle()
-    if (visible) LifecycleResumeEffect(token) {
+    if (preload || visible) LifecycleResumeEffect(token) {
         vm.loadReadingEnd(token)
         onPauseOrDispose {}
     }
     ReadingEndFooter(state.readingEnd?.takeIf { it.token == token }, modifier, visible,
-        next = { vm.readNext(token) }, retry = { vm.loadReadingEnd(token) }, paged = paged)
+        next = { vm.readNext(token) }, retry = { vm.loadReadingEnd(token) }, reserveSpace = reserveSpace)
 }
 
 @Composable
-internal fun ReadingEndFooter(end: ReadingEnd?, modifier: Modifier, visible: Boolean, next: () -> Unit, retry: () -> Unit, paged: Boolean = false) {
-    // A paged reader measures the action before laying out its last image or EPUB page.
-    // Until that page is visible the action has neither a hit target nor an accessibility node.
-    val placement = if (!visible && paged) Modifier.clearAndSetSemantics {}.layout { measurable, constraints ->
+internal fun ReadingEndFooter(end: ReadingEnd?, modifier: Modifier, visible: Boolean, next: () -> Unit, retry: () -> Unit, reserveSpace: Boolean = false) {
+    // Measure before laying out the reader. Offscreen actions have no hit target or accessibility node.
+    val placement = if (!visible && reserveSpace) Modifier.clearAndSetSemantics {}.layout { measurable, constraints ->
         val child = measurable.measure(constraints)
         layout(child.width, child.height) {}
     } else Modifier
@@ -49,7 +49,7 @@ internal fun ReadingEndFooter(end: ReadingEnd?, modifier: Modifier, visible: Boo
         val enabled = visible && end != null && !end.loading && !end.opening && (end.next != null || end.error != null)
         val click = if (end?.error != null) retry else next
         val window = LocalWindowInfo.current.containerSize
-        if (paged && window.width > window.height && window.height < with(LocalDensity.current) { 480.dp.roundToPx() }) {
+        if (reserveSpace && window.width > window.height && window.height < with(LocalDensity.current) { 480.dp.roundToPx() }) {
             PaperButton("reading_end_next", Modifier.fillMaxWidth(), enabled = enabled, onClick = click) {
                 Text(label)
                 if (detail != null) {
@@ -59,9 +59,9 @@ internal fun ReadingEndFooter(end: ReadingEnd?, modifier: Modifier, visible: Boo
                 }
             }
         } else {
-            if (detail != null || paged) Text(detail.orEmpty(),
+            if (detail != null || reserveSpace) Text(detail.orEmpty(),
                 if (detail != null) Modifier.testTag("reading_end_filename") else Modifier.clearAndSetSemantics {},
-                color = LocalPaper.current.muted, minLines = if (paged) 2 else 1, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                color = LocalPaper.current.muted, minLines = if (reserveSpace) 2 else 1, maxLines = 2, overflow = TextOverflow.Ellipsis)
             PaperButton(label, "reading_end_next", Modifier.fillMaxWidth(), enabled = enabled, onClick = click)
         }
     }

@@ -194,6 +194,37 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setFolderSort(value: FolderSort) = action { settingsStore.update { it.copy(sort = value) } }
     fun entryKey(uri: String) = folders.key(uri)
 
+    internal suspend fun recentComicSeries(books: List<Book>, parents: Map<String, String>): Map<String, ComicSeries> =
+        withContext(Dispatchers.IO) {
+            val result = mutableMapOf<String, ComicSeries>()
+            val candidates = books.filter { it.format == "IMAGE_FOLDER" || it.format == "IMAGE_ARCHIVE" }
+            if (candidates.size < 2) return@withContext result
+            val knownPath = ui.value.path
+            val resolved = mutableMapOf<String, DocumentEntry>()
+            val byParent = candidates.groupBy { book ->
+                parents[book.id] ?: try {
+                    folders.parentPath(book.uri, knownPath) { ensureActive() }.lastOrNull()?.let { parent ->
+                        folders.key(parent.uri).also { resolved[it] = parent }
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+            }
+            for ((key, volumes) in byParent) {
+                if (key == null || volumes.size < 2) continue
+                ensureActive()
+                try {
+                    val parent = resolved[key] ?: volumes.firstNotNullOfOrNull { folders.recordedParent(it.uri, key) } ?: continue
+                    val entries = folders.children(parent.uri, parent.id) { ensureActive() }
+                    val title = comicSeriesTitle(parent.name, entries) ?: continue
+                    val members = entries.mapTo(mutableSetOf()) { folders.key(it.uri) }
+                    val series = ComicSeries(key, title)
+                    for (book in volumes) if (book.sourceKey in members) result[book.id] = series
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* Keep individual records available when a folder is inaccessible. */ }
+            }
+            result
+        }
+
     private val _bookmarks = MutableStateFlow<List<Bookmark>>(emptyList())
     val bookmarks = _bookmarks.asStateFlow()
     private val _seek = MutableStateFlow<SeekRequest?>(null)

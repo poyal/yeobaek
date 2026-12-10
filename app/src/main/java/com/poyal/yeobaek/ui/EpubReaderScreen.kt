@@ -112,7 +112,7 @@ fun epubColors(p: EpubReaderPreferences, fixed: Boolean, app: PaperColors) = if 
             if (!inlineChapterEnd) {
                 val visible = pagedEnd && ready && navigation.resourceIndex == resourceIndex && lastPage && !navigation.moving
                 ReadingEndFooter(vm, opened.token, Modifier.align(Alignment.BottomCenter).padding(bottom = pageBottom)
-                    .onSizeChanged { endHeight = with(density) { it.height.toDp() } }, visible = visible, paged = true)
+                    .onSizeChanged { endHeight = with(density) { it.height.toDp() } }, visible = visible, reserveSpace = true)
             }
             if (!ready) CircularProgressIndicator(Modifier.align(Alignment.Center).testTag("epub_loading"))
             if (chrome || measuring) {

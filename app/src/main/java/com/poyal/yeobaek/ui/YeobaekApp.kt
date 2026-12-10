@@ -355,9 +355,17 @@ import java.util.Locale
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("ALL") }
     val filters = listOf("ALL" to "전체", "READING" to "읽는 중", "COMPLETED" to "완독")
-    val visible = remember(books, progress, query, filter) { books.filter {
-        it.name.contains(query, ignoreCase = true) && (filter == "ALL" || progress[it.id]?.status?.name == filter)
-    } }
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val series by produceState(emptyMap<String, ComicSeries>(), books, settings.folders, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { value = vm.recentComicSeries(books, settings.folders) }
+    }
+    val visible = remember(books, progress, query, filter, series) {
+        recentBookItems(books.filter {
+            (it.name.contains(query, ignoreCase = true) || series[it.id]?.title?.contains(query, ignoreCase = true) == true) &&
+                (filter == "ALL" || progress[it.id]?.status?.name == filter)
+        }, series)
+    }
     Column(modifier) {
         PageHeader("최근 읽기") { vm.screen("folder") }
         LazyColumn(Modifier.fillMaxSize().testTag("recent_list"), contentPadding = PaddingValues(24.dp)) {
@@ -366,13 +374,13 @@ import java.util.Locale
                     selection = filter, onSelectionChange = { filter = it },
                     selectorTag = "recent_filter", selectorDescription = "독서 상태 필터", optionTag = { "recent_filter_$it" },
                     searchTag = "recent_search", searchDescription = "최근 읽은 파일 검색", modifier = Modifier.padding(bottom = 12.dp))
-                Small("${visible.size}권 · 최근 읽은 순서", Modifier.padding(bottom = 12.dp))
+                Small("${visible.size}개 항목 · 최근 읽은 순서", Modifier.padding(bottom = 12.dp))
                 Rule()
             }
             if (visible.isEmpty()) item { EmptyState(if (books.isEmpty()) "첫 이야기를 펼쳐 보세요." else "검색 결과가 없어요.",
                 if (books.isEmpty()) "읽기 시작한 책은 여기에 남습니다." else "검색어나 독서 상태 필터를 확인해 주세요.") }
-            items(visible, key = { it.id }) { book ->
-                RecentBookRow(vm, book, progress[book.id] ?: ReadingProgress.Unknown)
+            items(visible, key = { it.series?.let { s -> "series:${s.parentKey}" } ?: it.book.id }) { item ->
+                RecentBookRow(vm, item, progress[item.book.id] ?: ReadingProgress.Unknown)
                 Rule()
             }
         }

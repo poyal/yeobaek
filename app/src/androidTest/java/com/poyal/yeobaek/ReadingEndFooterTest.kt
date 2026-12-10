@@ -25,14 +25,16 @@ class ReadingEndFooterTest {
     }
     @Test fun pagedFooterKeepsItsHeightWhileResolvingTheLastPage() {
         var state by mutableStateOf(ReadingEnd("test"))
+        var visible by mutableStateOf(false)
         val longName = "문고본 다음 파일 이름 ".repeat(12) + ".cbz"
         val entry = DocumentEntry("next", "content://test/next", longName, false, null, null, "application/zip")
         ui.setContent { YeobaekTheme(AppTheme.LIGHT) {
-            ReadingEndFooter(state, Modifier.testTag("end_area"), true, {}, {}, paged = true)
+            ReadingEndFooter(state, Modifier.testTag("end_area"), visible, {}, {}, reserveSpace = true)
         } }
         fun height() = ui.onNodeWithTag("end_area").fetchSemanticsNode().boundsInRoot.height
         val initial = height()
-        ui.runOnIdle { state = state.copy(loading = false, next = entry) }
+        ui.onNodeWithTag("reading_end_next").assertDoesNotExist()
+        ui.runOnIdle { state = state.copy(loading = false, next = entry); visible = true }
         ui.onNodeWithText(longName).assertIsDisplayed()
         assertEquals("The filename must not resize the last image or repaginate the EPUB", initial, height(), 0f)
         ui.runOnIdle { state = state.copy(next = null) }

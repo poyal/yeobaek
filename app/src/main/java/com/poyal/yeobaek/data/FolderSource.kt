@@ -46,9 +46,16 @@ class FolderSource(private val resolver: ContentResolver) {
         } ?: throw FileNotFoundException("파일 정보를 읽지 못했습니다.")
     }
     fun list(tree: String, parentId: String, checkActive: () -> Unit = {}): List<DocumentEntry> {
+        val collator = Collator.getInstance(Locale.KOREAN)
+        return children(tree, parentId, checkActive).sortedWith { a, b ->
+            if (a.directory != b.directory) if (a.directory) -1 else 1
+            else naturalCompare(a.name, b.name, collator)
+        }
+    }
+    internal fun children(tree: String, parentId: String, checkActive: () -> Unit): List<DocumentEntry> {
         val treeUri = Uri.parse(tree)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
-        val entries: List<DocumentEntry> = resolver.query(children, projection, null, null, null)?.use { c ->
+        return resolver.query(children, projection, null, null, null)?.use { c ->
             buildList<DocumentEntry> {
                 while (c.moveToNext()) {
                     checkActive()
@@ -62,11 +69,6 @@ class FolderSource(private val resolver: ContentResolver) {
                 }
             }
         } ?: throw FileNotFoundException("폴더 목록을 읽지 못했습니다.")
-        val collator = Collator.getInstance(Locale.KOREAN)
-        return entries.sortedWith { a, b ->
-            if (a.directory != b.directory) if (a.directory) -1 else 1
-            else naturalCompare(a.name, b.name, collator)
-        }
     }
     fun checkFolder(uri: Uri, checkActive: () -> Unit): DocumentEntry {
         val entry = root(uri.toString())
@@ -121,6 +123,13 @@ class FolderSource(private val resolver: ContentResolver) {
         }
     }
     fun open(uri: String) = resolver.openInputStream(Uri.parse(uri)) ?: throw FileNotFoundException("원본을 열 수 없습니다.")
+    /** Reuse the parent document ID recorded at open time, even for providers with opaque IDs. */
+    fun recordedParent(bookUri: String, parentKey: String): DocumentEntry? {
+        val tree = bookUri.toUri()
+        val prefix = "${tree.authority}:"
+        if (!DocumentsContract.isTreeUri(tree) || !parentKey.startsWith(prefix)) return null
+        return info(DocumentsContract.buildDocumentUriUsingTree(tree, parentKey.removePrefix(prefix)).toString())
+    }
     fun key(uri: String): String = Uri.parse(uri).let { parsed ->
         runCatching { "${parsed.authority}:${DocumentsContract.getDocumentId(parsed)}" }.getOrElse { "content:$uri" }
     }

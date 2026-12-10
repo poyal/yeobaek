@@ -87,11 +87,13 @@ internal fun fileMetadata(entry: DocumentEntry): String {
     return "${entry.formatLabel} · $size"
 }
 
-@Composable internal fun RecentBookRow(vm: AppViewModel, book: Book, progress: ReadingProgress) {
+@Composable internal fun RecentBookRow(vm: AppViewModel, item: RecentBookItem, progress: ReadingProgress) {
+    val book = item.book
     val entry by produceState<DocumentEntry?>(null, book.uri, book.openedAt) { value = vm.bookMetadata(book) }
-    BookFileRow(book.name, entry?.let(::fileMetadata) ?: when (book.format) {
+    val metadata = item.series?.let { "${item.count}개 기록 · ${book.name}" } ?: entry?.let(::fileMetadata) ?: when (book.format) {
         "IMAGE_FOLDER" -> "이미지 폴더"; "IMAGE_ARCHIVE" -> "압축 이미지"; "IMAGE_SINGLE" -> "이미지"; else -> book.format
-    }, book.folder, progress, "recent_${book.name}", "manage_${book.name}", { vm.openBook(book) }, { vm.bookInfo(book) },
+    }
+    BookFileRow(item.series?.title ?: book.name, metadata, book.folder, progress, "recent_${book.name}", "manage_${book.name}", { vm.openBook(book) }, { vm.bookInfo(book) },
         { vm.sheet("forget:${book.id}") }) {
         entry?.let { FolderFileThumbnail(vm, it) } ?: Icon(when (book.format) {
             "IMAGE_FOLDER" -> Icons.Outlined.Folder; "IMAGE_ARCHIVE" -> Icons.Outlined.FolderZip

@@ -192,6 +192,88 @@ class ImageScrollTest {
 
     @Test fun fastDragShowsPreparedSectionsOfTallFolderImage() = checkFirstFrame(tallFolderImage = true)
 
+    @Test fun completedTallLastPageRestoresItsActualScrollPosition() {
+        openScrollFixture(tallFolderImage = true)
+        compose.runOnIdle {
+            view.move(ImageLocator(y = .25f))
+            val saved = view.locator()
+            assertTrue(saved.completed)
+            assertEquals(.25f, saved.y, .001f)
+            view.move(saved)
+            assertEquals(saved.y, view.locator().y, .001f)
+            view.configure(ImagePreferences(mode = ImageMode.PAGED, pagedFit = ImageFit.WIDTH), Color.WHITE)
+            assertTrue(view.locator().completed)
+            assertEquals(saved.y, view.locator().y, .001f)
+        }
+    }
+
+    @Test fun endActionStaysInPlaceWhileTheFinalPageIsBeingCropped() {
+        openScrollFixture(tallFolderImage = true)
+        var endTop: Int? = null
+        compose.runOnIdle {
+            view.onEndActionTop = { endTop = it }
+            view.setContentInsets(0, 0, view.height / 5)
+            repeat(20) { view.turn(1) }
+            scan(.5f)
+            val previous = requireNotNull(endTop)
+            view.configure(ImagePreferences(cropMode = CropMode.AUTO), Color.WHITE)
+            view.turn(1)
+            // Draw before the asynchronous crop can finish, as on the first frame at a book boundary.
+            scan(.5f)
+            assertEquals(previous, endTop)
+        }
+        waitForTiles()
+        compose.runOnIdle {
+            val before = endTop
+            view.turn(1)
+            scan(.5f)
+            assertNotNull(before)
+            assertEquals(before, endTop)
+        }
+    }
+
+    @Test fun stoppingTouchJustAfterAFlingHitsTheBottomDoesNotOpenMenus() {
+        openScrollFixture(tallFolderImage = true)
+        var taps = 0
+        val stopDispatched = java.util.concurrent.atomic.AtomicBoolean()
+        fun event(start: Long, time: Long, action: Int, fraction: Float) {
+            MotionEvent.obtain(start, time, action, view.width / 2f, view.height * fraction, 0)
+                .also { view.onTouchEvent(it); it.recycle() }
+        }
+        fun tapAtCenter() {
+            val now = SystemClock.uptimeMillis()
+            event(now, now, MotionEvent.ACTION_DOWN, .5f)
+            event(now, now + 12, MotionEvent.ACTION_UP, .5f)
+        }
+        compose.runOnIdle {
+            view.onTap = { taps++ }
+            repeat(20) { view.turn(1) }
+        }
+        waitForTiles()
+        compose.runOnIdle {
+            val down = SystemClock.uptimeMillis() - 60
+            event(down, down, MotionEvent.ACTION_DOWN, .8f)
+            event(down, down + 20, MotionEvent.ACTION_MOVE, .6f)
+            event(down, down + 40, MotionEvent.ACTION_MOVE, .4f)
+            event(down, down + 60, MotionEvent.ACTION_UP, .2f)
+            assertFalse(view.renderStatus().settled)
+            view.postOnAnimation(object : Runnable {
+                override fun run() {
+                    if (!view.renderStatus().settled) {
+                        if (SystemClock.uptimeMillis() - down < 2800) view.postOnAnimation(this)
+                        return
+                    }
+                    tapAtCenter()
+                    stopDispatched.set(true)
+                }
+            })
+        }
+        compose.waitUntil(3000) { stopDispatched.get() }
+        SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 100)
+        compose.runOnIdle { assertEquals(0, taps); tapAtCenter() }
+        compose.waitUntil(3000) { compose.runOnUiThread { taps == 1 } }
+    }
+
     private fun openScrollFixture(tallFolderImage: Boolean) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         directory = File(context.cacheDir, "strip-prefetch-test").apply { mkdirs() }
