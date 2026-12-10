@@ -232,6 +232,39 @@ class ImageScrollTest {
         }
     }
 
+    @Test fun upwardSwipeWithAnUnevenLastFrameKeepsTheEndButtonInPlace() {
+        openScrollFixture(tallFolderImage = true)
+        var endTop: Int? = null
+        val bottom = compose.runOnIdle {
+            view.onEndActionTop = { endTop = it }
+            view.setContentInsets(0, 0, view.height / 5)
+            repeat(20) { view.turn(1) }
+            scan(.5f)
+            requireNotNull(endTop)
+        }
+        compose.runOnIdle {
+            // The finger always moves up. The longer interval before the final move can
+            // make Android's velocity estimate point back into the book at lift-off.
+            val times = longArrayOf(0, 4, 8, 12, 16, 20, 24, 45, 46)
+            val down = SystemClock.uptimeMillis() - times.last()
+            times.forEachIndexed { index, offset ->
+                val action = when (index) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    times.lastIndex -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                val y = view.height * (.72f - .05f * index)
+                MotionEvent.obtain(down, down + offset, action, view.width / 2f, y, 0)
+                    .also { view.onTouchEvent(it); it.recycle() }
+            }
+        }
+        compose.waitUntil(5000) { compose.runOnUiThread { view.renderStatus().settled } }
+        compose.runOnIdle {
+            scan(.5f)
+            assertEquals(bottom, endTop)
+        }
+    }
+
     @Test fun stoppingTouchJustAfterAFlingHitsTheBottomDoesNotOpenMenus() {
         openScrollFixture(tallFolderImage = true)
         var taps = 0

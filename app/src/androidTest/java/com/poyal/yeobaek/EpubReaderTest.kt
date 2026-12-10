@@ -120,6 +120,7 @@ class EpubReaderTest {
                 }
             }
             compose.onNodeWithTag("epub_publisher_styles").performScrollTo().performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("epub_line").fetchSemanticsNodes().size == 1 }
             compose.onNodeWithTag("epub_line").performScrollTo().assertExists()
             compose.onNodeWithTag("font_larger").performScrollTo().performClick()
             compose.waitUntil(5_000) { vm.epub.value.size == 1.05f }
@@ -243,17 +244,22 @@ class EpubReaderTest {
             for (mode in listOf(EpubMode.PAGED, EpubMode.SCROLL)) {
                 openDetailedSettings()
                 compose.onNodeWithTag("scope_BOOK").performClick()
-                withContext(Dispatchers.Main) {
-                    vm.changeSetting("EPUB", "font", EpubFont.SERIF)
-                    vm.changeSetting("EPUB", "mode", mode)
+                if (mode == EpubMode.PAGED) {
+                    compose.onNodeWithTag("epub_font").performScrollTo().performClick()
+                    compose.onNodeWithTag("epub_font_SERIF").performScrollTo().performClick()
                 }
-                compose.waitUntil(10_000) { vm.epub.value.mode == mode }
-                withContext(Dispatchers.Main) { vm.closeEpubSettings() }
-                waitReady(vm); delay(700)
+                compose.onNodeWithTag("epub_mode_${mode.name.lowercase()}").performScrollTo().performClick()
+                compose.waitUntil(10_000) { vm.epub.value.mode == mode && vm.epub.value.font == EpubFont.SERIF }
+                compose.onNodeWithTag("page_back").performClick()
+                compose.waitUntil(30_000) {
+                    val navigation = vm.epubReader.navigation.value
+                    vm.epubReader.ready.value && navigation.resourceIndex >= 0 && navigation.scroll == (mode == EpubMode.SCROLL)
+                }
             }
             val before = script("scrollY")!!.toDouble()
-            compose.onNodeWithTag("epub_body").performTouchInput {
-                swipe(start = center.copy(y = height * .75f), end = center.copy(y = height * .25f), durationMillis = 400)
+            horizontalSwipe(true, vertical = true)
+            withTimeoutOrNull(5000) {
+                while ((script("scrollY")?.toDoubleOrNull() ?: before) <= before + 10) delay(100)
             }
             delay(1000)
             val after = script("scrollY")!!.toDouble()

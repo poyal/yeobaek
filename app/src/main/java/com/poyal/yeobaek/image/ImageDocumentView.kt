@@ -188,6 +188,15 @@ class ImageDocumentView(context: Context) : View(context) {
             touchGuard.reject()
             if (touchGuard.multiplePointers) return false
             if (scales.isInProgress || abs(vx) > abs(vy)) return false
+            if (preferences.mode == ImageMode.VERTICAL) {
+                // Uneven motion samples can reverse the estimated velocity at lift-off.
+                val draggedPastEnd = scroll >= maxScroll() && e2.y < downY
+                val draggedPastStart = scroll <= 0f && e2.y > downY
+                if ((draggedPastEnd && vy > 0f) || (draggedPastStart && vy < 0f)) {
+                    edgeFlingStoppedAt = SystemClock.uptimeMillis()
+                    return true
+                }
+            }
             lastFlingY = 0
             if (preferences.mode == ImageMode.VERTICAL && vy != 0f) scrollDirection = if (vy < 0) 1 else -1
             scroller.fling(0, 0, 0, -vy.toInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
