@@ -1,10 +1,25 @@
 package com.poyal.yeobaek
 
 import com.poyal.yeobaek.image.*
+import com.poyal.yeobaek.data.ImageBookmark
+import com.poyal.yeobaek.data.ImagePosition
 import org.junit.Assert.*
 import org.junit.Test
 
 class ImageModelsTest {
+    @Test fun progressAndBookmarksDistinguishTheTwoHalvesInEitherOrder() {
+        for (first in 0..1) {
+            val a = ImageLocator(page = 0, key = "wide", y = .8f, segment = first)
+            val b = ImagePosition("id", "v", "wide", y = .15f, segment = 1 - first, secondHalf = true).locator()
+            assertEquals("6.7%", a.readingProgress(6).label)
+            assertEquals("9.6%", b.readingProgress(6).label)
+            assertTrue(a.progress(6) < b.progress(6))
+            val mark = ImageBookmark("mark", "id", "v", "wide", 0, "cover", segment = first)
+            assertTrue(mark.matches("v", a))
+            assertFalse(mark.matches("v", b))
+            assertFalse(mark.matches("old", a))
+        }
+    }
     private fun page(id: Int, wide: Boolean = false) = ImagePage("$id", "$id.jpg", "$id.jpg", width = if (wide) 2000 else 1000, height = 1400, measured = true)
     @Test fun spreadsRespectCoverWidePagesAndOddTail() {
         val pages = (0..6).map { page(it, it == 3) }

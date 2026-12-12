@@ -3,6 +3,7 @@ package com.poyal.yeobaek.image
 import com.poyal.yeobaek.data.Book
 import com.poyal.yeobaek.data.MenuVisibility
 import com.poyal.yeobaek.data.ImagePosition
+import com.poyal.yeobaek.data.ReadingProgress
 import java.io.IOException
 import java.util.UUID
 
@@ -28,7 +29,10 @@ data class ImagePage(val key: String, val name: String, val path: String, val si
     val wide get() = measured && width > height
 }
 data class ImageLocator(val page: Int = 0, val key: String = "", val x: Float = 0f, val y: Float = 0f,
-    val zoom: Float = 1f, val completed: Boolean = false, val segment: Int = -1) {
+    val zoom: Float = 1f, val completed: Boolean = false, val segment: Int = -1,
+    val secondHalf: Boolean = false,
+    // Only the live reader restores the portion of the end action shown below the last page.
+    val endFraction: Float = 0f) {
     fun constrained(pages: List<ImagePage>): ImageLocator {
         if (pages.isEmpty()) return copy(page = 0, key = "")
         val index = when {
@@ -38,10 +42,11 @@ data class ImageLocator(val page: Int = 0, val key: String = "", val x: Float = 
         return copy(page = index, key = pages[index].key, x = x.finite(0f).coerceIn(0f, 1f),
             y = y.finite(0f).coerceIn(0f, 1f), zoom = zoom.finite(1f).coerceIn(1f, 5f), segment = segment.coerceIn(-1, 1))
     }
-    fun progress(count: Int): Float = if (completed) 1f else ((page + y) / count.coerceAtLeast(1)).coerceIn(0f, 1f)
+    fun readingProgress(count: Int) = ReadingProgress.image(page, y, count, completed, segment, secondHalf)
+    fun progress(count: Int): Float = readingProgress(count.coerceAtLeast(1)).fraction?.toFloat() ?: 0f
 }
 private fun Float.finite(fallback: Float) = if (isFinite()) this else fallback
-fun ImagePosition.locator() = ImageLocator(page, pageKey, x, y, zoom, completed, segment)
+fun ImagePosition.locator() = ImageLocator(page, pageKey, x, y, zoom, completed, segment, secondHalf)
 data class ImageSeek(val locator: ImageLocator, val serial: Long = System.nanoTime())
 data class OpenImages(val book: Book, val source: ImageSource, val initial: ImageLocator,
     val token: String = UUID.randomUUID().toString())

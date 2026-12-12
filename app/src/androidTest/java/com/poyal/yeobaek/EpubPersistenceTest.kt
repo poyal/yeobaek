@@ -65,7 +65,7 @@ class EpubPersistenceTest {
             old.execSQL("INSERT INTO positions VALUES ('txt','old',321,'before','after',1,2,'layout',0.25,0,1)")
             old.version = 4
         }
-        val db = Room.databaseBuilder(context, LibraryDatabase::class.java, name).addMigrations(LibraryDatabase.MIGRATION_4_5).build()
+        val db = Room.databaseBuilder(context, LibraryDatabase::class.java, name).addMigrations(LibraryDatabase.MIGRATION_4_5, LibraryDatabase.MIGRATION_5_6).build()
         try {
             val dao = db.library()
             assertEquals(321L, dao.position("txt", "old")!!.offset)

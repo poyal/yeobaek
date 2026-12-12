@@ -1,6 +1,9 @@
 package com.poyal.yeobaek.ui
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,7 +31,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poyal.yeobaek.AppViewModel
 import com.poyal.yeobaek.data.MenuVisibility
-import com.poyal.yeobaek.data.ReadingProgress
 import com.poyal.yeobaek.image.*
 import com.poyal.yeobaek.pdf.PDF_INVERSION
 import kotlinx.coroutines.CancellationException
@@ -70,6 +72,7 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
                 native.onEndActionTop = { endTop = it }
                 native.onTap = { if (nativeMenu == MenuVisibility.TAP) vm.readerChrome.value = !vm.readerChrome.value }
                 native.onFailure = { page, message -> failure = page to message }
+                native.onFailureCleared = { failure = null }
                 native.configure(prefs, imageBackground(prefs, p).toArgb()); native.open(opened.source, locator)
                 view = native
             } }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("image_body"), onRelease = { it.dispose() }, update = { native ->
@@ -80,7 +83,11 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
             })
         }
         key(opened.token) {
-            ReadingEndFooter(vm, opened.token, Modifier.offset { IntOffset(0, endTop ?: 0) }.onSizeChanged { actionHeight = it.height },
+            val endModifier = Modifier.offset { IntOffset(0, endTop ?: 0) }.onSizeChanged { actionHeight = it.height }
+                .draggable(rememberDraggableState { view?.dragEndAction(it) }, Orientation.Vertical,
+                    enabled = endVisible && prefs.mode == ImageMode.VERTICAL,
+                    onDragStopped = { view?.finishEndDrag(it) })
+            ReadingEndFooter(vm, opened.token, endModifier,
                 visible = endVisible, reserveSpace = true, preload = true)
         }
         if (chrome || prefs.menuVisibility == MenuVisibility.ALWAYS) {
@@ -90,9 +97,9 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
                         Tool(Icons.Outlined.ArrowBack, "닫기", "image_back", onClick = { vm.closeReader() })
                         Column(Modifier.weight(1f)) {
                             Text(opened.book.name, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${locator.page + 1} / ${pages.size} 페이지 · ${ReadingProgress.page(locator.page, locator.y, pages.size, locator.completed).label}${if (prefs.splitWide && locator.segment >= 0) if (locator.segment == 0) " · 왼쪽" else " · 오른쪽" else ""}", Modifier.testTag("image_page"), fontSize = 11.sp, color = p.muted)
+                            Text("${locator.page + 1} / ${pages.size} 페이지 · ${locator.readingProgress(pages.size).label}${if (prefs.splitWide && locator.segment >= 0) if (locator.segment == 0) " · 왼쪽" else " · 오른쪽" else ""}", Modifier.testTag("image_page"), fontSize = 11.sp, color = p.muted)
                         }
-                        val marked = marks.any { it.version == opened.book.version && it.pageKey == locator.key }
+                        val marked = marks.any { it.matches(opened.book.version, locator) }
                         Tool(if (marked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, if (marked) "책갈피 해제" else "책갈피 추가",
                             "image_bookmark", Modifier.semantics { selected = marked }, onClick = reader::toggleBookmark)
                     }; Rule()
@@ -123,7 +130,7 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
                     PaperButton("다시 시도", "image_retry", Modifier.fillMaxWidth(), onClick = { failure = null; view?.retry() })
                     PaperButton("다음 이미지", "image_skip", Modifier.fillMaxWidth(), outlined = true,
                         enabled = page < pages.lastIndex,
-                        onClick = { failure = null; reader.move(ImageLocator(page = page + 1)) })
+                        onClick = { view?.skipFailure(page) })
                     PaperButton("문서 닫기", "image_failure_close", Modifier.fillMaxWidth(), outlined = true, onClick = { vm.closeReader() })
                 }
             }
@@ -241,9 +248,11 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
         items(marks, key = { it.id }) { mark ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).clickable { if (vm.imageReader.openBookmark(mark)) vm.sheet(null) }.padding(vertical = 16.dp)) {
-                    Filename(mark.name); Small("${mark.page + 1} 페이지" + if (mark.version != opened.book.version) " · 변경 전 기록" else "")
+                    Filename(mark.name)
+                    val side = when (mark.segment) { 0 -> " · 왼쪽"; 1 -> " · 오른쪽"; else -> "" }
+                    Small("${mark.page + 1} 페이지$side" + if (mark.version != opened.book.version) " · 변경 전 기록" else "")
                 }
-                Tool(Icons.Outlined.DeleteOutline, "책갈피 삭제", "image_bookmark_delete", destructive = true, onClick = { vm.imageReader.deleteBookmark(mark.id) })
+                Tool(Icons.Outlined.DeleteOutline, "책갈피 삭제", "image_bookmark_delete", destructive = true, onClick = { vm.imageReader.deleteBookmark(mark) })
             }; Rule()
         }
     }

@@ -21,7 +21,17 @@ class ImageReaderController(private val scope: CoroutineScope, private val dao: 
     fun show(value: OpenImages) {
         opened = value; locator.value = value.initial; seek.value = null; marks.value = emptyList()
         revision = 0; sequence = 0; dirty = false; activating = false
-        marksJob?.cancel(); marksJob = scope.launch { dao.imageBookmarks(value.book.id).collect { marks.value = it } }
+        marksJob?.cancel()
+        marksJob = scope.launch {
+            val pageNumbers by lazy { value.source.pages.value.withIndex().associate { it.value.key to it.index } }
+            dao.imageBookmarks(value.book.id).collect { saved ->
+                marks.value = if (value.book.format != "IMAGE_FOLDER") saved else saved.map { mark ->
+                    // The folder version changes on unrelated additions and removals.
+                    val page = pageNumbers[mark.pageKey]
+                    if (page == null) mark else mark.copy(version = value.book.version, page = page)
+                }.distinctBy { Triple(it.version, it.pageKey, it.segment) }
+            }
+        }
     }
     fun ready() {
         val doc = opened ?: return
@@ -46,7 +56,7 @@ class ImageReaderController(private val scope: CoroutineScope, private val dao: 
         val doc = opened ?: return
         if (!dirty || revision == 0L) return
         val p = locator.value; val session = revision; dirty = false
-        try { dao.saveImage(ImagePosition(doc.book.id, doc.book.version, p.key, p.page, p.x, p.y, p.zoom, p.completed, session, ++sequence, p.segment)) }
+        try { dao.saveImage(ImagePosition(doc.book.id, doc.book.version, p.key, p.page, p.x, p.y, p.zoom, p.completed, session, ++sequence, p.segment, p.secondHalf)) }
         catch (e: CancellationException) { dirty = true; throw e }
         catch (_: Exception) { if (opened?.token == doc.token) dirty = true; error("이미지 읽기 위치를 저장하지 못했습니다.") }
     }
@@ -59,14 +69,27 @@ class ImageReaderController(private val scope: CoroutineScope, private val dao: 
         val doc = opened ?: return; val p = locator.value
         scope.launch {
             try {
-                val existing = marks.value.firstOrNull { it.version == doc.book.version && it.pageKey == p.key }
-                if (existing != null) dao.deleteImageBookmark(existing.id)
+                val existing = marks.value.firstOrNull { it.matches(doc.book.version, p) }
+                if (existing != null) removeBookmark(doc.book, existing)
                 else dao.addImageBookmark(ImageBookmark(UUID.randomUUID().toString(), doc.book.id, doc.book.version, p.key, p.page,
                     doc.source.pages.value[p.page].name, p.x, p.y, p.zoom, segment = p.segment))
             } catch (_: Exception) { error("책갈피를 저장하지 못했습니다.") }
         }
     }
-    fun deleteBookmark(id: String) { scope.launch { try { dao.deleteImageBookmark(id) } catch (_: Exception) { error("책갈피를 삭제하지 못했습니다.") } } }
+    private suspend fun removeBookmark(book: Book, mark: ImageBookmark) {
+        // A visible folder bookmark may represent the same image in several previous listings.
+        if (book.format == "IMAGE_FOLDER" && mark.version == book.version) {
+            dao.deleteFolderPageBookmarks(book.id, mark.pageKey, mark.segment)
+        } else dao.deleteImageBookmark(mark.id)
+    }
+    fun deleteBookmark(mark: ImageBookmark) {
+        val book = opened?.book?.takeIf { it.id == mark.bookId } ?: return
+        scope.launch {
+            try { removeBookmark(book, mark) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { error("책갈피를 삭제하지 못했습니다.") }
+        }
+    }
     fun openBookmark(mark: ImageBookmark): Boolean {
         val doc = opened ?: return false
         if (mark.version != doc.book.version && (doc.book.format == "IMAGE_ARCHIVE" || doc.source.pages.value.none { it.key == mark.pageKey })) {
@@ -75,3 +98,6 @@ class ImageReaderController(private val scope: CoroutineScope, private val dao: 
         move(ImageLocator(mark.page, mark.pageKey, mark.x, mark.y, mark.zoom, segment = mark.segment)); return true
     }
 }
+
+internal fun ImageBookmark.matches(currentVersion: String, locator: ImageLocator) =
+    version == currentVersion && pageKey == locator.key && segment == locator.segment

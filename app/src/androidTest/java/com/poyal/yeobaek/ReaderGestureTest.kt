@@ -34,7 +34,7 @@ class ReaderGestureTest {
             ui.waitUntil(20_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible } }
             exercise(view, { view.locator().zoom }, { view.resetZoom() }, { double, pinch ->
                 view.configure(ImagePreferences(doubleTapZoom = double, pinchZoom = pinch), android.graphics.Color.WHITE)
-            }, { taps }, { view.renderStatus().settled })
+            }, { taps }, { view.renderStatus().settled }, { view.locator().let { it.page + it.y } })
             ui.runOnIdle {
                 view.configure(ImagePreferences(mode = ImageMode.PAGED, tapToTurn = false), android.graphics.Color.WHITE)
                 view.move(ImageLocator())
@@ -75,12 +75,12 @@ class ReaderGestureTest {
             ui.waitUntil(20_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible } }
             exercise(view, { view.locator().zoom }, { view.resetZoom() }, { double, pinch ->
                 view.configure(PdfPreferences(doubleTapZoom = double, pinchZoom = pinch), android.graphics.Color.WHITE)
-            }, { taps }, { view.renderStatus().settled })
+            }, { taps }, { view.renderStatus().settled }, { view.locator().let { it.page + it.y } })
         } finally { ui.runOnIdle { view.dispose() }; document.close(); withContext(Dispatchers.Main) { engine.dispose() }; file.delete() }
     }
 
     private fun exercise(view: View, zoom: () -> Float, reset: () -> Unit, configure: (Boolean, Boolean) -> Unit,
-        taps: () -> Int, settled: () -> Boolean) {
+        taps: () -> Int, settled: () -> Boolean, position: () -> Float) {
         ui.onNodeWithTag("canvas").performTouchInput { doubleClick(center) }
         ui.runOnIdle { assertEquals(1f, zoom(), .01f); assertEquals(1, taps()); configure(true, true) }
         ui.onNodeWithTag("canvas").performTouchInput { advanceEventTime(600); doubleClick(center) }
@@ -89,7 +89,7 @@ class ReaderGestureTest {
         ui.runOnIdle { assertEquals(1f, zoom(), .01f); assertEquals(1, taps()); configure(false, true) }
         ui.onNodeWithTag("canvas").performTouchInput { advanceEventTime(600); pinch(start0 = center * .7f, end0 = center * .3f, start1 = center * 1.3f, end1 = center * 1.7f) }
         ui.runOnIdle { assertTrue(zoom() > 1.2f); reset() }
-        ui.runOnIdle {
+        fun stopFling(dragAgain: Boolean) {
             val down = SystemClock.uptimeMillis()
             val x = view.width / 2f
             val y = view.height * .8f
@@ -104,10 +104,22 @@ class ReaderGestureTest {
             event(down + 90, down + 90, MotionEvent.ACTION_DOWN, view.height / 2f)
             event(down + 90, down + 130, MotionEvent.ACTION_UP, view.height / 2f)
             assertTrue(settled())
+            if (!dragAgain) return
+            // A drag at the same spot 110 ms later used to be swallowed as a double tap.
+            val before = position()
+            val again = down + 240
+            event(again, again, MotionEvent.ACTION_DOWN, view.height / 2f)
+            event(again, again + 35, MotionEvent.ACTION_MOVE, view.height / 2f - 90)
+            event(again, again + 60, MotionEvent.ACTION_MOVE, view.height / 2f - 170)
+            event(again, again + 70, MotionEvent.ACTION_CANCEL, view.height / 2f - 170)
+            assertTrue("A second drag must move the page", position() > before)
         }
-        // GestureDetector uses the real main looper for single-tap confirmation.
-        Thread.sleep(600)
-        ui.runOnIdle { assertEquals("Stopping the fling must not toggle menus", 1, taps()) }
+        for (dragAgain in listOf(false, true)) {
+            ui.runOnIdle { stopFling(dragAgain) }
+            // GestureDetector uses the real main looper for single-tap confirmation.
+            Thread.sleep(600)
+            ui.runOnIdle { assertEquals("Stopping the fling must not toggle menus", 1, taps()) }
+        }
         ui.onNodeWithTag("canvas").performTouchInput { advanceEventTime(1000); click(center) }
         ui.waitUntil(3000) { taps() == 2 }
     }

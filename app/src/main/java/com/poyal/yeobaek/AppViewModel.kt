@@ -633,7 +633,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 val book = (original ?: Book(UUID.randomUUID().toString(), key, origin.uri, origin.name, ui.value.path.joinToString(" / ") { it.name }))
                     .copy(sourceKey = key, uri = origin.uri, name = origin.name, format = if (folder != null) "IMAGE_FOLDER" else if (entry.image) "IMAGE_SINGLE" else "IMAGE_ARCHIVE",
                         pageCount = pages.size, version = source.version, sourceHash = source.version, length = pages.size.toLong(), charset = "", charsetOverride = null)
-                val saved = dao.imagePosition(book.id, book.version) ?: original?.let { dao.imagePosition(it.id, it.version) }
+                // A folder can return to a previous file listing. Its latest page URI
+                // takes precedence over an older position saved for that listing.
+                val saved = if (folder != null && original != null && original.version != book.version) {
+                    dao.imagePosition(original.id, original.version) ?: dao.imagePosition(book.id, book.version)
+                } else dao.imagePosition(book.id, book.version) ?: original?.let { dao.imagePosition(it.id, it.version) }
                 val explicit = if (entry.image) pages.indexOfFirst { it.key == entry.uri }.takeIf { it >= 0 } else null
                 val initial = (explicit?.let { ImageLocator(page = it) } ?: saved?.locator() ?: ImageLocator()).constrained(pages)
                 val opened = OpenImages(book, source, initial)

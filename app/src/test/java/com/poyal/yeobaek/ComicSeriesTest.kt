@@ -38,6 +38,8 @@ class ComicSeriesTest {
         val rows = recentBookItems(books, series)
         assertEquals(listOf("b", "c", "d"), rows.map { it.book.id })
         assertEquals(listOf(2, 1, 1), rows.map { it.count })
+        assertEquals(listOf("b", "a"), rows.first().books.map { it.id })
+        assertEquals(books.toSet(), rows.flatMap { it.books }.toSet())
         assertEquals("a", recentBookItems(books.drop(2), series).first().book.id)
     }
 }

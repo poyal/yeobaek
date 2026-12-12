@@ -101,6 +101,8 @@ abstract class LibraryDao {
     @Query("SELECT * FROM image_bookmarks WHERE bookId=:id ORDER BY createdAt DESC") abstract fun imageBookmarks(id: String): Flow<List<ImageBookmark>>
     @Insert(onConflict = OnConflictStrategy.IGNORE) abstract suspend fun addImageBookmark(mark: ImageBookmark)
     @Query("DELETE FROM image_bookmarks WHERE id=:id") abstract suspend fun deleteImageBookmark(id: String)
+    @Query("DELETE FROM image_bookmarks WHERE bookId=:bookId AND pageKey=:pageKey AND segment=:segment")
+    abstract suspend fun deleteFolderPageBookmarks(bookId: String, pageKey: String, segment: Int)
     @Query("DELETE FROM image_bookmarks WHERE bookId=:id") protected abstract suspend fun deleteImageBookmarks(id: String)
     @Query("DELETE FROM image_positions WHERE bookId=:id") protected abstract suspend fun deleteImagePositions(id: String)
     @Transaction
@@ -177,10 +179,17 @@ abstract class LibraryDao {
     }
 }
 
-@Database(entities = [Book::class, ReadingPosition::class, Bookmark::class, ReaderSession::class, PdfPosition::class, PdfBookmark::class, ImagePosition::class, ImageBookmark::class, EpubPosition::class, EpubBookmark::class], version = 5, exportSchema = true)
+@Database(entities = [Book::class, ReadingPosition::class, Bookmark::class, ReaderSession::class, PdfPosition::class, PdfBookmark::class, ImagePosition::class, ImageBookmark::class, EpubPosition::class, EpubBookmark::class], version = 6, exportSchema = true)
 abstract class LibraryDatabase : RoomDatabase() {
     abstract fun library(): LibraryDao
     companion object {
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE image_positions ADD COLUMN secondHalf INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("DROP INDEX index_image_bookmarks_bookId_version_pageKey")
+                db.execSQL("CREATE UNIQUE INDEX index_image_bookmarks_bookId_version_pageKey_segment ON image_bookmarks(bookId, version, pageKey, segment)")
+            }
+        }
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("CREATE TABLE IF NOT EXISTS epub_positions (bookId TEXT NOT NULL, version TEXT NOT NULL, locator TEXT NOT NULL, progress REAL NOT NULL, completed INTEGER NOT NULL, session INTEGER NOT NULL, sequence INTEGER NOT NULL, locatorVersion INTEGER NOT NULL, PRIMARY KEY(bookId, version))")

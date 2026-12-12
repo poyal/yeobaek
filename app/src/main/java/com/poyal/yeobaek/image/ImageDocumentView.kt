@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.OverScroller
 import com.poyal.yeobaek.pdf.PDF_INVERSION
 import com.poyal.yeobaek.ui.ReaderTouchGuard
+import com.poyal.yeobaek.ui.tapDetector
 import com.poyal.yeobaek.image.ImageRaster.Preview
 import com.poyal.yeobaek.image.ImageRaster.Tile
 import kotlinx.coroutines.*
@@ -127,11 +128,17 @@ class ImageDocumentView(context: Context) : View(context) {
     private var touching = false
     var onTap: () -> Unit = {}
     var onFailure: (Int, String) -> Unit = { _, _ -> }
+    var onFailureCleared: () -> Unit = {}
     private var downX = 0f
     private var downY = 0f
     private var pinched = false
     private val touchGuard = ReaderTouchGuard(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
-    private var doubleTapPending = false
+    private val taps = touchGuard.tapDetector(context) { e, double ->
+        if (!disposed) {
+            if (double && preferences.doubleTapZoom) scaleTo(if (zoom > 1.1f) 1f else 2f, e.x, e.y)
+            else tap(e)
+        }
+    }
     private fun tap(e: MotionEvent) {
         // The filename and padding around the Compose button belong to the end action too.
         val end = endActionTop()
@@ -148,36 +155,10 @@ class ImageDocumentView(context: Context) : View(context) {
             invalidate()
             return true
         }
-        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            if (!disposed && touchGuard.isTap(e.downTime)) tap(e)
-            return true
-        }
-        override fun onDoubleTap(e: MotionEvent): Boolean { doubleTapPending = touchGuard.isTap(e.downTime); return true }
-        override fun onDoubleTapEvent(e: MotionEvent): Boolean {
-            if (e.actionMasked == MotionEvent.ACTION_UP) {
-                if (!disposed && doubleTapPending && touchGuard.isTap(e.downTime)) {
-                    if (preferences.doubleTapZoom) scaleTo(if (zoom > 1.1f) 1f else 2f, e.x, e.y) else tap(e)
-                }
-                doubleTapPending = false
-            }
-            return true
-        }
-        override fun onLongPress(e: MotionEvent) { touchGuard.reject() }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             touchGuard.reject()
             if (!touchGuard.multiplePointers && !scales.isInProgress) {
-                unmeasuredPosition = null
-                val previous = scroll
-                scroll = (scroll + dy).coerceIn(0f, maxScroll())
-                if (preferences.mode == ImageMode.VERTICAL) {
-                    val distance = scroll - previous
-                    if (distance != 0f) scrollDirection = if (distance > 0) 1 else -1
-                    val elapsed = (e2.eventTime - lastDragEvent).coerceAtLeast(1L)
-                    dragSpeed = abs(distance) * 1000f / elapsed
-                    lastDragEvent = e2.eventTime
-                    removeCallbacks(dragPaused)
-                    if (dragSpeed >= height) postDelayed(dragPaused, 100L)
-                }
+                dragBy(dy, e2.eventTime)
                 val overflow = (if (preferences.mode == ImageMode.VERTICAL && rowPages.isNotEmpty()) widths[pageOf(slotAt(scroll))] * zoom else groupWidth) - width
                 if (overflow > 0f) pan = (pan + dx / overflow).coerceIn(0f, 1f)
                 changed(reportImmediately = false)
@@ -197,13 +178,45 @@ class ImageDocumentView(context: Context) : View(context) {
                     return true
                 }
             }
-            lastFlingY = 0
-            if (preferences.mode == ImageMode.VERTICAL && vy != 0f) scrollDirection = if (vy < 0) 1 else -1
-            scroller.fling(0, 0, 0, -vy.toInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
-            postInvalidateOnAnimation()
+            fling(vy)
             return true
         }
-    })
+    }).apply {
+        setOnDoubleTapListener(null)
+        setIsLongpressEnabled(false)
+    }
+    private fun dragBy(dy: Float, time: Long) {
+        unmeasuredPosition = null
+        val previous = scroll
+        scroll = (scroll + dy).coerceIn(0f, maxScroll())
+        if (preferences.mode != ImageMode.VERTICAL) return
+        val distance = scroll - previous
+        if (distance != 0f) scrollDirection = if (distance > 0) 1 else -1
+        dragSpeed = abs(distance) * 1000f / (time - lastDragEvent).coerceAtLeast(1L)
+        lastDragEvent = time
+        removeCallbacks(dragPaused)
+        if (dragSpeed >= height) postDelayed(dragPaused, 100L)
+    }
+    private fun fling(vy: Float) {
+        lastFlingY = 0
+        if (preferences.mode == ImageMode.VERTICAL && vy != 0f) scrollDirection = if (vy < 0) 1 else -1
+        scroller.fling(0, 0, 0, -vy.toInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
+        postInvalidateOnAnimation()
+    }
+    internal fun dragEndAction(delta: Float) {
+        if (disposed || preferences.mode != ImageMode.VERTICAL) return
+        scroller.forceFinished(true)
+        touchGuard.reject()
+        dragBy(-delta, SystemClock.uptimeMillis())
+        changed(reportImmediately = false)
+    }
+    internal fun finishEndDrag(velocity: Float) {
+        if (disposed || preferences.mode != ImageMode.VERTICAL) return
+        dragSpeed = 0f
+        if (scroll >= maxScroll() && scrollDirection > 0) edgeFlingStoppedAt = SystemClock.uptimeMillis()
+        else if (velocity != 0f) fling(velocity)
+        changed()
+    }
     private val scales = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         private var previousX = 0f
         private var previousY = 0f
@@ -356,7 +369,10 @@ class ImageDocumentView(context: Context) : View(context) {
         val localX = ((p.x - c.left) / c.width).coerceIn(0f, 1f)
         val localY = ((p.y - c.top) / c.height).coerceIn(0f, 1f)
         if (preferences.mode == ImageMode.VERTICAL) {
-            scroll = (pageStart(slot) + heights[p.page] * zoom * localY).coerceIn(0f, maxScroll())
+            scroll = if (p.endFraction > 0f && slot == starts.lastIndex) {
+                val end = contentEndScroll()
+                end + (maxScroll() - end) * p.endFraction.coerceAtMost(1f)
+            } else (pageStart(slot) + heights[p.page] * zoom * localY).coerceIn(0f, maxScroll())
             val w = widths[p.page] * zoom
             pan = if (w > width) (localX * w / (w - width)).coerceIn(0f, 1f) else 0f
         } else {
@@ -387,7 +403,8 @@ class ImageDocumentView(context: Context) : View(context) {
         } else lastSpread && currentGroup.all { pages[it].measured }
         return ImageLocator(page, pages[page].key, c.left + (-r.left / r.width()).coerceIn(0f, 1f) * c.width,
             c.top + ((topPad - r.top + readingScroll - scroll) / r.height()).coerceIn(0f, 1f) * c.height, zoom,
-            completed, savedHalf)
+            completed, savedHalf, savedHalf >= 0 && savedHalf != firstHalf(),
+            if (scroll > readingScroll) (scroll - readingScroll) / (maxScroll() - readingScroll) else 0f)
     }
     fun move(value: ImageLocator) {
         if (pages.isEmpty()) return
@@ -417,6 +434,12 @@ class ImageDocumentView(context: Context) : View(context) {
     }
     fun resetZoom() { scroller.forceFinished(true); scaleTo(1f, width / 2f, topPad + contentHeight / 2f) }
     fun retry() { failures.clear(); reportedFailure = null; invalidate() }
+    fun skipFailure(page: Int) {
+        if (reportedFailure != page || page >= pages.lastIndex) return
+        reportedFailure = null
+        onFailureCleared()
+        if (locator().page <= page) move(ImageLocator(page = page + 1))
+    }
     private fun changed(reportImmediately: Boolean = true) {
         visible = emptySet()
         invalidate()
@@ -502,7 +525,9 @@ class ImageDocumentView(context: Context) : View(context) {
             canvas.restoreToCount(save)
             painted = painted || hasPixels
             if (page in failures) {
-                if (failedPage == null || page == locator().page) failedPage = page
+                // The previous page can still be visible behind the top toolbar after a skip.
+                if (area.bottom > topPad && area.top < height - bottomPad &&
+                    (failedPage == null || page == locator().page)) failedPage = page
                 continue
             }
             val preview = Preview(page)
@@ -523,10 +548,11 @@ class ImageDocumentView(context: Context) : View(context) {
             changed()
         }
         updateWaiting(first >= 0 && !painted && failedPage == null)
-        if (failedPage != null && failedPage != reportedFailure) {
+        if (failedPage != reportedFailure) {
             reportedFailure = failedPage
-            onFailure(failedPage, failures.getValue(failedPage))
-        } else if (failedPage == null) reportedFailure = null
+            if (failedPage == null) onFailureCleared()
+            else onFailure(failedPage, failures.getValue(failedPage))
+        }
         visible = needed
         visibleGeometryReady = geometryReady && failedPage == null
         val complete = geometryReady && needed.isNotEmpty() && needed.all { cache.get(it) != null }
@@ -755,7 +781,7 @@ class ImageDocumentView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val stoppingAtEdge = edgeFlingStoppedAt >= 0 &&
-                    event.eventTime - edgeFlingStoppedAt in 0..ViewConfiguration.getTapTimeout().toLong()
+                    event.eventTime - edgeFlingStoppedAt in 0..ViewConfiguration.getDoubleTapTimeout().toLong()
                 touchGuard.begin(event.downTime, event.x, event.y, !scroller.isFinished || stoppingAtEdge)
                 edgeFlingStoppedAt = -1L
             }
@@ -764,7 +790,7 @@ class ImageDocumentView(context: Context) : View(context) {
                 touchGuard.move(event.x, event.y)
             }
             MotionEvent.ACTION_UP -> touchGuard.move(event.x, event.y)
-            MotionEvent.ACTION_CANCEL -> { touchGuard.reject(); doubleTapPending = false }
+            MotionEvent.ACTION_CANCEL -> touchGuard.reject()
         }
         if (event.pointerCount > 1) touchGuard.multiple()
         parent?.requestDisallowInterceptTouchEvent(true)
@@ -776,9 +802,13 @@ class ImageDocumentView(context: Context) : View(context) {
         }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) { downX = event.x; downY = event.y; pinched = false }
         if (event.pointerCount > 1) pinched = true
-        if (preferences.pinchZoom) scales.onTouchEvent(event); gestures.onTouchEvent(event)
+        if (preferences.pinchZoom) scales.onTouchEvent(event)
+        gestures.onTouchEvent(event)
+        taps.onTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_UP) {
             val dx = event.x - downX; val dy = event.y - downY
+            if (!pinched && preferences.mode == ImageMode.VERTICAL && scroll >= maxScroll() &&
+                dy < -ViewConfiguration.get(context).scaledTouchSlop) edgeFlingStoppedAt = event.eventTime
             if (preferences.swipeToTurn && !pinched && zoom <= 1.01f && preferences.mode == ImageMode.PAGED && abs(dx) > 48 * density && abs(dx) > abs(dy) * 1.2f) {
                 turn((if (dx < 0) 1 else -1) * if (preferences.direction == ImageDirection.LTR) 1 else -1)
             }
@@ -799,7 +829,7 @@ class ImageDocumentView(context: Context) : View(context) {
         }
         return super.performAccessibilityAction(action, arguments)
     }
-    fun dispose() { if (!disposed) { touchGuard.clear(); doubleTapPending = false; disposed = true; removeCallbacks(dragPaused); removeCallbacks(waitingTimer); scope.cancel(); cache.evictAll(); scroller.forceFinished(true) } }
+    fun dispose() { if (!disposed) { touchGuard.clear(); disposed = true; removeCallbacks(dragPaused); removeCallbacks(waitingTimer); scope.cancel(); cache.evictAll(); scroller.forceFinished(true) } }
     override fun onDetachedFromWindow() { super.onDetachedFromWindow(); dispose() }
 
     private companion object {

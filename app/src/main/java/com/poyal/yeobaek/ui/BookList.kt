@@ -58,7 +58,7 @@ import com.poyal.yeobaek.data.*
 
 @Composable internal fun BookFileRow(name: String, metadata: String, path: String? = null,
     progress: ReadingProgress?, tag: String, menuTag: String, onOpen: () -> Unit, onInfo: () -> Unit,
-    onManage: (() -> Unit)? = null, thumbnail: @Composable () -> Unit) {
+    onManage: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null, thumbnail: @Composable () -> Unit) {
     var menu by rememberSaveable(tag) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).clickable(onClick = onOpen).testTag(tag)
         .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -69,7 +69,7 @@ import com.poyal.yeobaek.data.*
             path?.takeIf { it.isNotBlank() }?.let { Text(it, color = LocalPaper.current.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (progress != null) ReadingProgressCircle(progress, Modifier.testTag("status_$name"))
-        Box {
+        if (trailing != null) trailing() else Box {
             Tool(Icons.Outlined.MoreVert, "$name 더보기", menuTag, onClick = { menu = true })
             DropdownMenu(menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("파일 정보") }, onClick = { menu = false; onInfo() }, modifier = Modifier.testTag("${menuTag}_info"))
@@ -87,14 +87,23 @@ internal fun fileMetadata(entry: DocumentEntry): String {
     return "${entry.formatLabel} · $size"
 }
 
-@Composable internal fun RecentBookRow(vm: AppViewModel, item: RecentBookItem, progress: ReadingProgress) {
+@Composable internal fun RecentBookRow(vm: AppViewModel, item: RecentBookItem, progress: ReadingProgress,
+                                      expanded: Boolean = false, toggle: (() -> Unit)? = null) {
     val book = item.book
     val entry by produceState<DocumentEntry?>(null, book.uri, book.openedAt) { value = vm.bookMetadata(book) }
     val metadata = item.series?.let { "${item.count}개 기록 · ${book.name}" } ?: entry?.let(::fileMetadata) ?: when (book.format) {
         "IMAGE_FOLDER" -> "이미지 폴더"; "IMAGE_ARCHIVE" -> "압축 이미지"; "IMAGE_SINGLE" -> "이미지"; else -> book.format
     }
-    BookFileRow(item.series?.title ?: book.name, metadata, book.folder, progress, "recent_${book.name}", "manage_${book.name}", { vm.openBook(book) }, { vm.bookInfo(book) },
-        { vm.sheet("forget:${book.id}") }) {
+    val series = item.series
+    val tag = if (series == null) "recent_${book.name}" else "recent_series_${series.title}"
+    BookFileRow(series?.title ?: book.name, metadata, book.folder, progress, tag, "manage_${book.name}", { vm.openBook(book) }, { vm.bookInfo(book) },
+        { vm.sheet("forget:${book.id}") }, trailing = if (series == null || toggle == null) null else {
+            @Composable {
+                Tool(if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    "${series.title} 파일별 기록 " + if (expanded) "접기" else "펼치기",
+                    "recent_expand_${series.title}", onClick = toggle)
+            }
+        }) {
         entry?.let { FolderFileThumbnail(vm, it) } ?: Icon(when (book.format) {
             "IMAGE_FOLDER" -> Icons.Outlined.Folder; "IMAGE_ARCHIVE" -> Icons.Outlined.FolderZip
             "IMAGE_SINGLE" -> Icons.Outlined.Image; else -> Icons.Outlined.Description

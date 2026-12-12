@@ -3,13 +3,15 @@ package com.poyal.yeobaek.data
 import java.text.Normalizer
 
 internal data class ComicSeries(val parentKey: String, val title: String)
-internal data class RecentBookItem(val book: Book, val series: ComicSeries?, val count: Int)
+internal data class RecentBookItem(val books: List<Book>, val series: ComicSeries? = null) {
+    val book get() = books.first()
+    val count get() = books.size
+}
 
 /** Input is already in most-recent-first order and filtered by filename and reading status. */
 internal fun recentBookItems(books: List<Book>, series: Map<String, ComicSeries>): List<RecentBookItem> =
     books.groupBy { series[it.id]?.let { s -> "folder:${s.parentKey}" } ?: "book:${it.id}" }.values.map { matches ->
-        val latest = matches.first()
-        RecentBookItem(latest, series[latest.id], matches.size)
+        RecentBookItem(matches, series[matches.first().id])
     }
 
 private val spaces = Regex("""\s+""")

@@ -13,12 +13,12 @@ import org.junit.Test
 import java.util.UUID
 
 class ImagePersistenceTest {
-    @Test fun migrationKeepsTextPdfAndRejectsStaleImageWrites() = runBlocking {
+    private fun legacyDatabase(version: Int, seed: (SQLiteDatabase) -> Unit): String {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val context = instrument.targetContext
         val name = "image-migration-${UUID.randomUUID()}"
         val path = context.getDatabasePath(name).apply { parentFile!!.mkdirs() }
-        val schema = JSONObject(instrument.context.assets.open("com.poyal.yeobaek.data.LibraryDatabase/2.json").bufferedReader().use { it.readText() }).getJSONObject("database")
+        val schema = JSONObject(instrument.context.assets.open("com.poyal.yeobaek.data.LibraryDatabase/$version.json").bufferedReader().use { it.readText() }).getJSONObject("database")
         SQLiteDatabase.openOrCreateDatabase(path, null).use { old ->
             val entities = schema.getJSONArray("entities")
             for (i in 0 until entities.length()) {
@@ -27,12 +27,43 @@ class ImagePersistenceTest {
                 val indices = e.optJSONArray("indices") ?: org.json.JSONArray()
                 for (j in 0 until indices.length()) old.execSQL(indices.getJSONObject(j).getString("createSql").replace("\${TABLE_NAME}", table))
             }
+            seed(old)
+            old.version = version
+        }
+        return name
+    }
+    @Test fun migrationKeepsOldHalfAndAllowsTheOtherHalfWithoutDuplicates() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = legacyDatabase(5) { old ->
+            old.execSQL("INSERT INTO image_positions VALUES ('book','v','art',2,0.0,0.6,1.0,0,1,1,0)")
+            old.execSQL("INSERT INTO image_bookmarks VALUES ('left','book','v','art',2,'art.png',0.0,0.6,1.0,1,0)")
+        }
+        val db = Room.databaseBuilder(context, LibraryDatabase::class.java, name).addMigrations(LibraryDatabase.MIGRATION_5_6).build()
+        try {
+            val dao = db.library()
+            val saved = requireNotNull(dao.imagePosition("book", "v"))
+            assertEquals(.6f, saved.y, .001f)
+            assertEquals(0, saved.segment)
+            val left = dao.imageBookmarks("book").first().single()
+            dao.addImageBookmark(left.copy(id = "right", segment = 1))
+            dao.addImageBookmark(left.copy(id = "duplicate", segment = 1))
+            assertEquals(setOf("left", "right"), dao.imageBookmarks("book").first().map { it.id }.toSet())
+            dao.addImageBookmark(left.copy(id = "previous", version = "old"))
+            dao.addImageBookmark(left.copy(id = "another", bookId = "other"))
+            dao.addImageBookmark(left.copy(id = "next", pageKey = "next"))
+            dao.deleteFolderPageBookmarks("book", "art", 0)
+            assertEquals(setOf("right", "next"), dao.imageBookmarks("book").first().map { it.id }.toSet())
+            assertEquals("another", dao.imageBookmarks("other").first().single().id)
+        } finally { db.close(); context.deleteDatabase(name) }
+    }
+    @Test fun migrationKeepsTextPdfAndRejectsStaleImageWrites() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = legacyDatabase(2) { old ->
             old.execSQL("INSERT INTO books VALUES ('pdf','pdf-key','content://test/pdf','기존.pdf','폴더','',NULL,'old','hash',1000,12,'PDF',500)")
             old.execSQL("INSERT INTO pdf_positions VALUES ('pdf','old',321,0.1,0.2,2.0,0,1,2)")
             old.execSQL("INSERT INTO pdf_bookmarks VALUES ('mark','pdf','old',123,0.0,0.0,1.0,12)")
-            old.version = 2
         }
-        val db = Room.databaseBuilder(context, LibraryDatabase::class.java, name).addMigrations(LibraryDatabase.MIGRATION_2_3, LibraryDatabase.MIGRATION_3_4, LibraryDatabase.MIGRATION_4_5).build()
+        val db = Room.databaseBuilder(context, LibraryDatabase::class.java, name).addMigrations(LibraryDatabase.MIGRATION_2_3, LibraryDatabase.MIGRATION_3_4, LibraryDatabase.MIGRATION_4_5, LibraryDatabase.MIGRATION_5_6).build()
         try {
             val dao = db.library()
             assertEquals(321, dao.pdfPosition("pdf", "old")!!.page)

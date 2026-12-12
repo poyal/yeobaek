@@ -207,6 +207,23 @@ class ImageScrollTest {
         }
     }
 
+    @Test fun restoringTheLiveReaderAfterCancellingPageSelectionKeepsTheEndAction() {
+        openScrollFixture(tallFolderImage = true)
+        compose.runOnIdle {
+            var top: Int? = null
+            view.onEndActionTop = { top = it }
+            view.setContentInsets(0, 0, view.height / 5)
+            repeat(20) { view.turn(1) }
+            scan(.5f)
+            val before = requireNotNull(top)
+            val live = view.locator()
+            assertEquals(1f, live.endFraction, .001f)
+            view.move(live)
+            scan(.5f)
+            assertEquals(before, top)
+        }
+    }
+
     @Test fun endActionStaysInPlaceWhileTheFinalPageIsBeingCropped() {
         openScrollFixture(tallFolderImage = true)
         var endTop: Int? = null
@@ -273,8 +290,8 @@ class ImageScrollTest {
             MotionEvent.obtain(start, time, action, view.width / 2f, view.height * fraction, 0)
                 .also { view.onTouchEvent(it); it.recycle() }
         }
-        fun tapAtCenter() {
-            val now = SystemClock.uptimeMillis()
+        fun tapAtCenter(delayMs: Long = 0L) {
+            val now = SystemClock.uptimeMillis() + delayMs
             event(now, now, MotionEvent.ACTION_DOWN, .5f)
             event(now, now + 12, MotionEvent.ACTION_UP, .5f)
         }
@@ -296,13 +313,14 @@ class ImageScrollTest {
                         if (SystemClock.uptimeMillis() - down < 2800) view.postOnAnimation(this)
                         return
                     }
-                    tapAtCenter()
+                    // A light stopping touch can arrive after the single-tap timeout.
+                    tapAtCenter(delayMs = 260)
                     stopDispatched.set(true)
                 }
             })
         }
         compose.waitUntil(3000) { stopDispatched.get() }
-        SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 100)
+        SystemClock.sleep(260 + android.view.ViewConfiguration.getDoubleTapTimeout().toLong() + 100)
         compose.runOnIdle { assertEquals(0, taps); tapAtCenter() }
         compose.waitUntil(3000) { compose.runOnUiThread { taps == 1 } }
     }

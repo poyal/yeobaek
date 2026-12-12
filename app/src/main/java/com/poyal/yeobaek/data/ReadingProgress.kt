@@ -28,6 +28,8 @@ data class ReadingProgress(val status: ReadingStatus, val fraction: Double?) {
         fun text(offset: Long, length: Long, completed: Boolean) = at(if (length > 0) offset.toDouble() / length else 0.0, completed && length > 0)
         fun page(page: Int, y: Float, count: Int?, completed: Boolean) =
             at(count?.takeIf { it > 0 }?.let { (page + y.toDouble()) / it }, completed)
+        fun image(page: Int, y: Float, count: Int?, completed: Boolean, segment: Int, secondHalf: Boolean) =
+            page(page, if (segment < 0) y else (y + if (secondHalf) 1f else 0f) / 2f, count, completed)
     }
 }
 
@@ -42,7 +44,7 @@ fun readingProgressByBook(books: List<Book>, txt: List<ReadingPosition>, pdf: Li
         val progress = when {
             book.format == "TXT" -> texts[key]?.let { ReadingProgress.text(it.offset, book.length, it.completed) }
             book.format == "PDF" -> pdfs[key]?.let { ReadingProgress.page(it.page, it.y, book.pageCount, it.completed) }
-            book.format.startsWith("IMAGE_") -> pictures[key]?.let { ReadingProgress.page(it.page, it.y, book.pageCount, it.completed) }
+            book.format.startsWith("IMAGE_") -> pictures[key]?.let { ReadingProgress.image(it.page, it.y, book.pageCount, it.completed, it.segment, it.secondHalf) }
             book.format == "EPUB" -> epubs[key]?.let { ReadingProgress.at(it.progress, it.completed) }
             else -> null
         }

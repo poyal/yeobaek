@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.OverScroller
 import com.poyal.yeobaek.data.*
 import com.poyal.yeobaek.ui.ReaderTouchGuard
+import com.poyal.yeobaek.ui.tapDetector
 import kotlinx.coroutines.*
 import kotlin.math.*
 
@@ -64,26 +65,17 @@ class PdfDocumentView(context: Context) : View(context) {
     private var selectionEnd: Pair<Float, Float>? = null
     private var lastSelection = 0L
     private val touchGuard = ReaderTouchGuard(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
-    private var doubleTapPending = false
+    private val taps = touchGuard.tapDetector(context) { e, double ->
+        if (!disposed) {
+            if (double && settings.doubleTapZoom) scaleTo(if (zoom > 1.1f) 1f else 2f, e.x, e.y)
+            else tap()
+        }
+    }
     private fun tap() {
         if (selection != null) onClearSelection() else performClick()
     }
     private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean { scroller.forceFinished(true); return true }
-        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            if (!disposed && touchGuard.isTap(e.downTime)) tap()
-            return true
-        }
-        override fun onDoubleTap(e: MotionEvent): Boolean { doubleTapPending = touchGuard.isTap(e.downTime); return true }
-        override fun onDoubleTapEvent(e: MotionEvent): Boolean {
-            if (e.actionMasked == MotionEvent.ACTION_UP) {
-                if (!disposed && doubleTapPending && touchGuard.isTap(e.downTime)) {
-                    if (settings.doubleTapZoom) scaleTo(if (zoom > 1.1f) 1f else 2f, e.x, e.y) else tap()
-                }
-                doubleTapPending = false
-            }
-            return true
-        }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if (!touchGuard.multiplePointers && !scaleDetector.isInProgress && selecting == null) {
                 scroll = (scroll + dy).coerceIn(0f, maxScroll())
@@ -103,7 +95,7 @@ class PdfDocumentView(context: Context) : View(context) {
             touchGuard.reject()
             hit(e.x, e.y)?.let { point -> selecting = point; onSelection(point.first, point.second, point.third, point.second, point.third) }
         }
-    })
+    }).apply { setOnDoubleTapListener(null) }
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean { selecting = null; onClearSelection(); return true }
         override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -292,12 +284,13 @@ class PdfDocumentView(context: Context) : View(context) {
                 touchGuard.move(event.x, event.y)
             }
             MotionEvent.ACTION_UP -> touchGuard.move(event.x, event.y)
-            MotionEvent.ACTION_CANCEL -> { touchGuard.reject(); doubleTapPending = false }
+            MotionEvent.ACTION_CANCEL -> touchGuard.reject()
         }
         if (event.pointerCount > 1) touchGuard.multiple()
         parent?.requestDisallowInterceptTouchEvent(true)
         if (settings.pinchZoom) scaleDetector.onTouchEvent(event)
         gestures.onTouchEvent(event)
+        taps.onTouchEvent(event)
         val anchor = selecting
         if (anchor != null && event.actionMasked in listOf(MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP)) {
             val page = anchor.first
@@ -325,7 +318,7 @@ class PdfDocumentView(context: Context) : View(context) {
     }
     fun dispose() {
         if (disposed) return
-        touchGuard.clear(); doubleTapPending = false
+        touchGuard.clear()
         disposed = true; scope.cancel(); cache.evictAll(); jobs.clear(); scroller.forceFinished(true)
     }
     override fun onDetachedFromWindow() { super.onDetachedFromWindow(); dispose() }
