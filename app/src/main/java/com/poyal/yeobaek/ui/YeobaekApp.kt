@@ -33,6 +33,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import com.poyal.yeobaek.*
@@ -50,17 +54,12 @@ import java.util.Locale
     val editPdf by vm.editPdf.collectAsStateWithLifecycle()
     val editEpub by vm.editEpub.collectAsStateWithLifecycle()
     val epub by vm.epub.collectAsStateWithLifecycle()
-    val epubPositions by vm.epubPositions.collectAsStateWithLifecycle()
     val editImage by vm.editImage.collectAsStateWithLifecycle()
     val image by vm.image.collectAsStateWithLifecycle()
-    val imagePositions by vm.imagePositions.collectAsStateWithLifecycle()
     val pdf by vm.pdf.collectAsStateWithLifecycle()
-    val pdfPositions by vm.pdfPositions.collectAsStateWithLifecycle()
     val books by vm.books.collectAsStateWithLifecycle()
-    val textPositions = if (!state.hasReader || state.resume != null) vm.positions.collectAsStateWithLifecycle().value else emptyList()
-    val progress = remember(books, textPositions, pdfPositions, imagePositions, epubPositions) {
-        readingProgressByBook(books, textPositions, pdfPositions, imagePositions, epubPositions)
-    }
+    val progress = if (!state.hasReader || state.resume != null)
+        vm.libraryProgress.collectAsStateWithLifecycle().value else emptyMap()
     val appColors = LocalPaper.current
     val showingTxtSettings = state.screen == "txt_settings"
     val showingGeneralSettings = state.screen == "general_settings"
@@ -75,6 +74,14 @@ import java.util.Locale
     ReaderWindowSettings(vm, state.hasReader && !showingSettingsPage)
     BackupDialogs(vm)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    if (!state.hasReader && state.preparing == null && state.screen in listOf("folder", "recent")) {
+        LaunchedEffect(vm, lifecycle, state.screen, state.path) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                withFrameNanos { }
+                vm.recentHistory.observe(state.screen == "recent", state.path)
+            }
+        }
+    }
     val updateState by vm.updates.state.collectAsStateWithLifecycle()
     LaunchedEffect(vm.updates, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -119,7 +126,7 @@ import java.util.Locale
                             "settings" -> AppSettings(vm, Modifier.weight(1f))
                             "about" -> AboutScreen(vm.updates, { vm.screen("settings") }, Modifier.weight(1f))
                             "updates" -> UpdatesScreen(vm.updates, { vm.screen("settings") }, Modifier.weight(1f))
-                            "recent" -> RecentScreen(vm, books, progress, Modifier.weight(1f))
+                            "recent" -> RecentScreen(vm, progress, Modifier.weight(1f))
                             else -> LibraryScreen(vm, state, app, books.firstOrNull(), progress, chooseFolder, Modifier.weight(1f))
                         }
                     }
@@ -351,37 +358,43 @@ import java.util.Locale
     }
 }
 
-@Composable private fun RecentScreen(vm: AppViewModel, books: List<Book>, progress: Map<String, ReadingProgress>, modifier: Modifier) {
+@Composable private fun RecentScreen(vm: AppViewModel, progress: Map<String, ReadingProgress>, modifier: Modifier) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf("ALL") }
     val filters = listOf("ALL" to "전체", "READING" to "읽는 중", "COMPLETED" to "완독")
-    val settings by vm.settings.collectAsStateWithLifecycle()
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
-    // Never publish the ungrouped list while the parent folders are still being read.
-    val resolved by key(books, settings.folders) {
-        produceState<Map<String, ComicSeries>?>(null, lifecycle) {
-            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { value = vm.recentComicSeries(books, settings.folders) }
-        }
+    val prepared by vm.recentHistory.catalog.collectAsStateWithLifecycle()
+    var touching by remember { mutableStateOf(false) }
+    var catalog by remember { mutableStateOf(prepared) }
+    val scrolling by remember { derivedStateOf { listState.isScrollInProgress } }
+    // Keep the pressed book and the viewport stable while new folder results arrive.
+    LaunchedEffect(prepared, touching, scrolling) {
+        if (!touching && !scrolling) catalog = prepared
     }
-    val series = resolved
-    if (series == null) {
-        Column(modifier) {
-            PageHeader("최근 읽기") { vm.screen("folder") }
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
-        return
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNullTo(mutableSetOf()) { it.key as? String } }
+            .collect { vm.recentHistory.visibleKeys.value = it }
     }
-    val visible = remember(books, progress, query, filter, series) {
-        recentBookItems(books.filter {
-            (it.name.contains(query, ignoreCase = true) || series[it.id]?.title?.contains(query, ignoreCase = true) == true) &&
-                (filter == "ALL" || progress[it.id]?.status?.name == filter)
-        }, series)
+    val current = catalog
+    val visible = if (query.isEmpty() && filter == "ALL") current.rows else {
+        val result by produceState(current.rows, current, query, filter, progress) {
+            val text = query
+            val status = filter
+            value = withContext(Dispatchers.Default) { current.filter(text, status, progress) }
+        }
+        result
+    }
+    val expandedIndex = remember(visible, expanded) {
+        if (expanded == null) -1 else visible.indexOfFirst { it.series?.parentKey == expanded }
     }
     Column(modifier) {
         PageHeader("최근 읽기") { vm.screen("folder") }
-        LazyColumn(Modifier.fillMaxSize().testTag("recent_list"), state = listState, contentPadding = PaddingValues(24.dp)) {
+        LazyColumn(Modifier.fillMaxSize().testTag("recent_list").pointerInput(Unit) {
+            awaitPointerEventScope {
+                while (true) touching = awaitPointerEvent(PointerEventPass.Final).changes.any { it.pressed }
+            }
+        }, state = listState, contentPadding = PaddingValues(24.dp)) {
             item {
                 LibrarySearchRow(query = query, onQueryChange = { query = it }, options = filters,
                     selection = filter, onSelectionChange = { filter = it },
@@ -390,23 +403,30 @@ import java.util.Locale
                 Small("${visible.size}개 항목 · 최근 읽은 순서", Modifier.padding(bottom = 12.dp))
                 Rule()
             }
-            if (visible.isEmpty()) item { EmptyState(if (books.isEmpty()) "첫 이야기를 펼쳐 보세요." else "검색 결과가 없어요.",
-                if (books.isEmpty()) "읽기 시작한 책은 여기에 남습니다." else "검색어나 독서 상태 필터를 확인해 주세요.") }
-            visible.forEach { row ->
-                val parent = row.series?.parentKey
-                val open = parent != null && expanded == parent
-                item(key = parent?.let { "series:$it" } ?: row.book.id) {
+            if (visible.isEmpty()) item { EmptyState(if (current.books.isEmpty()) "첫 이야기를 펼쳐 보세요." else "검색 결과가 없어요.",
+                if (current.books.isEmpty()) "읽기 시작한 책은 여기에 남습니다." else "검색어나 독서 상태 필터를 확인해 주세요.") }
+            fun rows(start: Int, end: Int) {
+                items(end - start, key = { i ->
+                    val row = visible[start + i]
+                    row.series?.let { "series:${it.parentKey}" } ?: row.book.id
+                }, contentType = { "book" }) { i ->
+                    val row = visible[start + i]
+                    val open = start + i == expandedIndex
                     RecentBookRow(vm, row, progress[row.book.id] ?: ReadingProgress.Unknown, open) {
-                        expanded = if (open) null else parent
+                        expanded = if (open) null else row.series?.parentKey
                     }
                     Rule()
                 }
-                if (open) items(row.books, key = { it.id }) { volume ->
+            }
+            if (expandedIndex < 0) rows(0, visible.size) else {
+                rows(0, expandedIndex + 1)
+                items(visible[expandedIndex].books, key = { it.id }, contentType = { "volume" }) { volume ->
                     Column(Modifier.padding(start = 16.dp)) {
                         RecentBookRow(vm, RecentBookItem(listOf(volume)), progress[volume.id] ?: ReadingProgress.Unknown)
                         Rule()
                     }
                 }
+                rows(expandedIndex + 1, visible.size)
             }
         }
     }

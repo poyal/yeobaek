@@ -101,7 +101,7 @@ class EpubReaderController(private val scope: CoroutineScope, private val dao: L
         val at = locator.value ?: return
         val value = EpubPosition(doc.book.id, doc.book.version, at.toJSON().toString(), doc.document.progress(at), completed.value, revision, ++sequence)
         dirty = false
-        try { dao.saveEpub(value) }
+        try { HistoryTiming.measure("HistoryPosition") { dao.saveEpub(value) } }
         catch (e: CancellationException) { dirty = true; throw e }
         catch (_: Exception) { if (opened?.token == doc.token) dirty = true; error("EPUB 읽기 위치를 저장하지 못했습니다.") }
     }

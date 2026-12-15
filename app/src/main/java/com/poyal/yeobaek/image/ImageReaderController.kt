@@ -56,7 +56,11 @@ class ImageReaderController(private val scope: CoroutineScope, private val dao: 
         val doc = opened ?: return
         if (!dirty || revision == 0L) return
         val p = locator.value; val session = revision; dirty = false
-        try { dao.saveImage(ImagePosition(doc.book.id, doc.book.version, p.key, p.page, p.x, p.y, p.zoom, p.completed, session, ++sequence, p.segment, p.secondHalf)) }
+        try {
+            HistoryTiming.measure("HistoryPosition") {
+                dao.saveImage(ImagePosition(doc.book.id, doc.book.version, p.key, p.page, p.x, p.y, p.zoom, p.completed, session, ++sequence, p.segment, p.secondHalf))
+            }
+        }
         catch (e: CancellationException) { dirty = true; throw e }
         catch (_: Exception) { if (opened?.token == doc.token) dirty = true; error("이미지 읽기 위치를 저장하지 못했습니다.") }
     }

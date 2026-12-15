@@ -172,6 +172,19 @@ M0에서 기준 기기의 모델·RAM·SoC·OS·해상도·density·fontScale·�
 
 버전 번호가 다른 기준·후보도 같은 조건에서 비교하도록 각 Macrobenchmark 실행은 전용 검사 앱을 새로 설치하고 시작합니다. 외부 합성 원본은 보존하고, 캐시 재열기 검사는 측정 전에 해당 캐시를 준비합니다. `FormatsBenchmark`의 이동·검색·설정·목록 UI 지연 검사는 ART 전체 사전 컴파일(`speed`) 후 새 프로세스에서 시작합니다. 시작·재열기·스크롤 Macrobenchmark는 명시한 Baseline Profile 컴파일 모드를 사용합니다.
 
+### 최근 읽기와 저장 시간
+
+전용 AVD에 `scripts/generate-history-fixtures.py`로 생성한 `YeobaekHistory` 폴더를 `/sdcard/Download/` 아래에 복사합니다. 기본 자료는 100개 작품 폴더와 합성 압축 만화 1,000권, 동일한 SAF 경로를 담은 복원용 이력입니다. 각 파일의 해시와 백업을 대조합니다. 기준 APK에도 같은 측정 지점이 있어야 합니다.
+
+```text
+python scripts/verify-device.py --serial emulator-5582 --expected-avd yeobaek-release-040 --suite history-macro --variant benchmark --apk <앱-APK> --test-apk <같은-검사-APK>
+```
+
+- `historyTab`과 `historyRestart`는 탭 입력 처리부터 첫 책 행 그리기까지를 측정합니다. 앱 프로세스를 유지한 재진입 목표는 P95 100ms, 프로세스 재시작 후 홈에서의 첫 진입 목표는 P95 200ms입니다. 앱 시작 시간과 외부 썸네일 도착 시간은 별도입니다.
+- `historySave`는 실제 압축 만화를 열어 열람 활성화, 위치 저장, 닫을 때의 최종 저장 처리, 뒤로 가기부터 최근 읽기 행이 다시 그려지기까지를 추적합니다. 한 번의 여정에서 같은 구간이 여러 번 발생하면 합계를 기록하고, 위치 저장은 여정별 쓰기 1회당 평균도 따로 비교합니다. 최종 저장 시 위치가 바뀌지 않았으면 추가 DB 쓰기가 없을 수 있습니다. 300ms 정지 대기는 위치 저장 시간에 포함하지 않습니다.
+- `RecentHistoryDeviceTest`는 별도의 파일 기반 Room DB에서 TXT·PDF·EPUB·이미지 폴더·압축파일별 위치와 책갈피를 저장합니다. 캐시 파일을 쓰는 경우와 쓰지 않는 경우를 분리합니다. 디버그 기기 검사의 수치는 최적화 빌드 측정과 합산하지 않습니다.
+- `scripts/compare-performance.py`는 첫 책 행 표시 목표를 넘기거나 저장 지연 P95가 기준보다 5% 이상이면서 1ms 이상 증가하면 같은 조건에서 재검사하도록 표시합니다. 측정값 누락, 30회 미만 표본과 미완료 실행은 합격 근거에서 제외합니다.
+
 ### 측정값과 목표
 
 | 항목 | 측정 정의 | 목표 제안 |

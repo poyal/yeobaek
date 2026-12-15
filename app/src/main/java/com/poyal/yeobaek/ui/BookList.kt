@@ -10,6 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import com.poyal.yeobaek.BuildConfig
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -60,7 +62,9 @@ import com.poyal.yeobaek.data.*
     progress: ReadingProgress?, tag: String, menuTag: String, onOpen: () -> Unit, onInfo: () -> Unit,
     onManage: (() -> Unit)? = null, trailing: (@Composable () -> Unit)? = null, thumbnail: @Composable () -> Unit) {
     var menu by rememberSaveable(tag) { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().heightIn(min = 76.dp).clickable(onClick = onOpen).testTag(tag)
+    val timing = if (BuildConfig.BUILD_TYPE == "benchmark" && tag.startsWith("recent_"))
+        Modifier.drawWithContent { drawContent(); HistoryTiming.rowDrawn() } else Modifier
+    Row(timing.fillMaxWidth().heightIn(min = 76.dp).clickable(onClick = onOpen).testTag(tag)
         .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) { thumbnail() }
         Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -90,7 +94,9 @@ internal fun fileMetadata(entry: DocumentEntry): String {
 @Composable internal fun RecentBookRow(vm: AppViewModel, item: RecentBookItem, progress: ReadingProgress,
                                       expanded: Boolean = false, toggle: (() -> Unit)? = null) {
     val book = item.book
-    val entry by produceState<DocumentEntry?>(null, book.uri, book.openedAt) { value = vm.bookMetadata(book) }
+    val entry = if (book.format == "IMAGE_FOLDER") null else key(book.uri, book.openedAt) {
+        produceState<DocumentEntry?>(null) { value = vm.bookMetadata(book) }.value
+    }
     val metadata = item.series?.let { "${item.count}개 기록 · ${book.name}" } ?: entry?.let(::fileMetadata) ?: when (book.format) {
         "IMAGE_FOLDER" -> "이미지 폴더"; "IMAGE_ARCHIVE" -> "압축 이미지"; "IMAGE_SINGLE" -> "이미지"; else -> book.format
     }

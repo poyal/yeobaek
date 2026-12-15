@@ -1,6 +1,11 @@
 """Small pure analysis functions; no device access or I/O on import."""
 import math
 
+HISTORY_P95_MS = {
+    'historyTab/HistoryTabSumMs': 100,
+    'historyRestart/HistoryTabSumMs': 200,
+}
+
 
 def required_metrics(suite, api, method=None):
     """Expected observations, including API-dependent frame metrics."""
@@ -10,6 +15,13 @@ def required_metrics(suite, api, method=None):
                  for name in ('scroll10MiB', 'scroll50MiB', 'scrollLongParagraph', 'scrollManyEmptyLines')}
         cases.update({name: [f'{name}/OpenTextSumMs']
                       for name in ('warmOpen10MiB', 'warmOpen10MiBWithoutProfile')})
+    elif suite == 'history-macro':
+        cases = {
+            'historyTab': ['historyTab/HistoryTabSumMs'],
+            'historyRestart': ['historyRestart/HistoryTabSumMs'],
+            'historySave': ['historySave/HistoryPositionPerWriteMs'] + ['historySave/History' + part + 'SumMs'
+                            for part in ('Activate', 'Position', 'FinalFlush', 'Return')],
+        }
     elif suite == 'formats-macro':
         cases = {name: [f'{name}/{metric}' for metric in frame_names]
                  for name in ('cachedOpenFourFormats', 'scrollText', 'scrollPdf', 'scrollImages', 'scrollEpub')}
@@ -49,4 +61,6 @@ def regression(name, before, after):
         return after['p95'] - before['p95'] >= 2 or (
             'over_deadline_percent' in before and after['over_deadline_percent'] - before['over_deadline_percent'] >= 2)
     delta = after['p95'] - before['p95']
+    if name.startswith('historySave/') and name != 'historySave/HistoryReturnSumMs':
+        return delta >= 1 and after['p95'] >= before['p95'] * 1.05
     return delta >= 50 and after['p95'] >= before['p95'] * 1.2

@@ -60,7 +60,11 @@ class PdfReaderController(private val scope: CoroutineScope, private val dao: Li
         if (!dirty || revision == 0L) return
         val p = locator.value; val session = revision
         dirty = false
-        try { dao.savePdf(PdfPosition(doc.book.id, doc.book.version, p.page, p.x, p.y, p.zoom, p.completed, session, ++sequence)) }
+        try {
+            HistoryTiming.measure("HistoryPosition") {
+                dao.savePdf(PdfPosition(doc.book.id, doc.book.version, p.page, p.x, p.y, p.zoom, p.completed, session, ++sequence))
+            }
+        }
         catch (e: CancellationException) { dirty = true; throw e }
         catch (_: Exception) { if (opened?.token == doc.token) dirty = true; error("PDF 읽기 위치를 저장하지 못했습니다.") }
     }

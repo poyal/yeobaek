@@ -63,7 +63,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun activateBook(book: Book): Long = grants.withLock {
-        val revision = dao.activate(book)
+        val revision = HistoryTiming.measure("HistoryActivate") { dao.activate(book) }
         val request = pendingGrant
         if (request?.first == book.uri) {
             pendingGrant = null
@@ -78,23 +78,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val store = container.texts
     val app = prefs.app.stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
-    val imagePositions = dao.observeImagePositions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
     private val imageStore = ImageStore(File(application.noBackupFilesDir, "reader-cache"))
     val imageReader = ImageReaderController(viewModelScope, dao, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
-    val pdfPositions = dao.observePdfPositions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
     private val pdfEngine = PdfEngine(application)
     private val pdfStore = PdfStore(application.cacheDir)
     private val epubStore = EpubStore(application.cacheDir)
     private val epubEngine = EpubEngine(application)
     val epubReader = EpubReaderController(viewModelScope, dao, application.cacheDir, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
-    val epubPositions = dao.observeEpubPositions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
     val pdfReader = PdfReaderController(viewModelScope, dao, application.cacheDir, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
-    val books = dao.observeBooks().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-    val positions = dao.observePositions().stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyList())
+    private val openedBooks = dao.observeBooks().distinctUntilChanged().flowOn(Dispatchers.Default)
+        .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
+    val books = openedBooks.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val libraryProgress = combine(books, dao.observePositions(), dao.observePdfPositions(),
+        dao.observeImagePositions(), dao.observeEpubPositions(), ::readingProgressByBook)
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), emptyMap())
     private val _ui = MutableStateFlow(UiState())
     val ui = _ui.asStateFlow()
     val settingsStore = container.readerSettings
-    val settings = settingsStore.data.stateIn(viewModelScope, SharingStarted.Eagerly, ReaderSettings())
+    private val savedSettings = settingsStore.data.flowOn(Dispatchers.Default)
+        .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
+    val settings = savedSettings.stateIn(viewModelScope, SharingStarted.Eagerly, ReaderSettings())
+    internal val recentHistory = RecentHistory(viewModelScope, folders, SeriesFile(application.cacheDir), openedBooks, savedSettings)
     val settingsScope = MutableStateFlow(SettingsScope.COMMON)
     private val backups = ReadingBackups(container, dao, prefs, settingsStore)
     val backupPreview = MutableStateFlow<BackupPreview?>(null)
@@ -194,37 +199,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setFolderSort(value: FolderSort) = action { settingsStore.update { it.copy(sort = value) } }
     fun entryKey(uri: String) = folders.key(uri)
 
-    internal suspend fun recentComicSeries(books: List<Book>, parents: Map<String, String>): Map<String, ComicSeries> =
-        withContext(Dispatchers.IO) {
-            val result = mutableMapOf<String, ComicSeries>()
-            val candidates = books.filter { it.format == "IMAGE_FOLDER" || it.format == "IMAGE_ARCHIVE" }
-            if (candidates.size < 2) return@withContext result
-            val knownPath = ui.value.path
-            val resolved = mutableMapOf<String, DocumentEntry>()
-            val byParent = candidates.groupBy { book ->
-                parents[book.id] ?: try {
-                    folders.parentPath(book.uri, knownPath) { ensureActive() }.lastOrNull()?.let { parent ->
-                        folders.key(parent.uri).also { resolved[it] = parent }
-                    }
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { null }
-            }
-            for ((key, volumes) in byParent) {
-                if (key == null || volumes.size < 2) continue
-                ensureActive()
-                try {
-                    val parent = resolved[key] ?: volumes.firstNotNullOfOrNull { folders.recordedParent(it.uri, key) } ?: continue
-                    val entries = folders.children(parent.uri, parent.id) { ensureActive() }
-                    val title = comicSeriesTitle(parent.name, entries) ?: continue
-                    val members = entries.mapTo(mutableSetOf()) { folders.key(it.uri) }
-                    val series = ComicSeries(key, title)
-                    for (book in volumes) if (book.sourceKey in members) result[book.id] = series
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { /* Keep individual records available when a folder is inaccessible. */ }
-            }
-            result
-        }
-
     private val _bookmarks = MutableStateFlow<List<Bookmark>>(emptyList())
     val bookmarks = _bookmarks.asStateFlow()
     private val _seek = MutableStateFlow<SeekRequest?>(null)
@@ -286,7 +260,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             catch (e: Exception) { _ui.update { it.copy(error = message(e)) } }
         }
     }
-    fun screen(value: String) { _ui.update { it.copy(screen = value, sheet = null) } }
+    fun screen(value: String) {
+        if (BuildConfig.BUILD_TYPE == "benchmark" && value == "recent" && ui.value.screen != value)
+            HistoryTiming.request("HistoryTab")
+        _ui.update { it.copy(screen = value, sheet = null) }
+    }
     fun openTxtSettings() {
         _ui.update { if (it.screen == "txt_settings") it else it.copy(screen = "txt_settings", txtSettingsOrigin = it.screen, sheet = null) }
     }
@@ -381,6 +359,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun queryFolder(tree: String, entry: DocumentEntry) {
         val entries = withContext(Dispatchers.IO) { folders.list(tree, entry.id) { ensureActive() } }
         currentCoroutineContext().ensureActive()
+        recentHistory.rememberListing(entry, entries)
         _ui.update { it.copy(entries = entries, folderError = null) }
     }
     fun refresh() {
@@ -415,10 +394,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             prefs.setFolder("", "")
             releaseUnusedGrants()
         }
+        recentHistory.background()
         _ui.update { it.copy(path = emptyList(), entries = emptyList(), folderError = null, sheet = null) }
     }
     fun clearCache() = action {
         if (ui.value.preparing != null) return@action
+        recentHistory.clear()
         withContext(Dispatchers.IO) { epubStore.clear(setOfNotNull(ui.value.epubReader?.document?.file, ui.value.changedEpub?.document?.file)) }
         withContext(Dispatchers.IO) { store.clear(setOfNotNull(ui.value.reader?.document?.version)); pdfStore.clear(setOfNotNull(ui.value.pdfReader?.document?.file, ui.value.changedPdf?.document?.file)); imageStore.clear(); thumbnails.clear() }
         _ui.update { it.copy(sheet = null) }
@@ -761,19 +742,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val context = withContext(Dispatchers.IO) {
                 try { reader.document.context(p.offset) } catch (_: java.io.IOException) { p.before to p.after }
             }
-            dao.save(p.copy(before = context.first, after = context.second, session = session, sequence = seq))
+            HistoryTiming.measure("HistoryPosition") {
+                dao.save(p.copy(before = context.first, after = context.second, session = session, sequence = seq))
+            }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             if (activeSession == session && ui.value.reader?.token == reader.token) dirty = true
             _ui.update { it.copy(error = "읽던 위치를 저장하지 못했습니다. 저장 공간을 확인해 주세요.") }
         }
     }
-    fun background() = action { flushPosition() }
+    fun background() {
+        recentHistory.background()
+        action { flushPosition() }
+    }
     fun closeReader() = action {
+        if (BuildConfig.BUILD_TYPE == "benchmark" && ui.value.screen == "recent") HistoryTiming.request("HistoryReturn")
         settingsScope.value = SettingsScope.COMMON
         dismissReadingEnd()
         cancelOpen(); cancelSearch(); idleSave?.cancel()
-        flushPosition(); epubReader.close(); pdfReader.close(); imageReader.close(); dao.consumeCandidate(); activeSession = 0; marksJob?.cancel()
+        HistoryTiming.measure("HistoryFinalFlush") { flushPosition() }
+        epubReader.close(); pdfReader.close(); imageReader.close(); dao.consumeCandidate(); activeSession = 0; marksJob?.cancel()
         _ui.update { it.copy(reader = null, imageReader = null, pdfReader = null, epubReader = null, sheet = null, searchResult = null, searchHits = emptyList(), searchQuery = "") }
         latest = null; searchOrigin = null; _seek.value = null
     }
@@ -801,7 +789,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { ReadingEnd(token, loading = false, error = "다음 항목을 확인하지 못했어요. 폴더에서 파일과 접근 권한을 확인해 주세요.") }
-            if (readerToken() == token) _ui.update { if (it.readingEnd?.token == token) it.copy(readingEnd = result) else it }
+            if (readerToken() == token) {
+                result.path.lastOrNull()?.let { recentHistory.rememberListing(it, result.entries) }
+                _ui.update { if (it.readingEnd?.token == token) it.copy(readingEnd = result) else it }
+            }
         }
     }
     private fun dismissReadingEnd() { readingEndJob?.cancel(); _ui.update { it.copy(readingEnd = null) } }

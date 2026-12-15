@@ -7,7 +7,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 p = argparse.ArgumentParser()
 p.add_argument('--serial', required=True)
-p.add_argument('--suite', choices=['engine', 'native', 'e2e', 'epub', 'recovery', 'restore', 'about', 'journeys', 'backup-settings', 'external', 'stability', 'load', 'soak', 'repeat', 'macro', 'formats-macro', 'profile'], required=True)
+p.add_argument('--suite', choices=['engine', 'native', 'e2e', 'epub', 'recovery', 'restore', 'about', 'journeys', 'backup-settings', 'external', 'stability', 'load', 'soak', 'repeat', 'macro', 'formats-macro', 'history-macro', 'profile'], required=True)
 p.add_argument('--theme', choices=['LIGHT', 'DARK'], default='LIGHT')
 p.add_argument('--variant', choices=['debug', 'benchmark', 'release', 'profile'], default='debug')
 p.add_argument('--method')
@@ -20,8 +20,8 @@ p.add_argument('--test-apk', type=pathlib.Path)
 p.add_argument('--timeout', type=int, default=14400)
 args = p.parse_args()
 native = args.suite in ('engine', 'native')
-macro = args.suite in ('macro', 'formats-macro', 'profile')
-required_variant = {'engine':'debug', 'native':'debug', 'macro':'benchmark', 'formats-macro':'benchmark', 'profile':'profile'}.get(args.suite)
+macro = args.suite in ('macro', 'formats-macro', 'history-macro', 'profile')
+required_variant = {'engine':'debug', 'native':'debug', 'macro':'benchmark', 'formats-macro':'benchmark', 'history-macro':'benchmark', 'profile':'profile'}.get(args.suite)
 if required_variant and args.variant != required_variant:
     p.error(f'{args.suite}에는 --variant {required_variant}가 필요합니다.')
 adb = os.environ.get('ADB', str(ROOT / '.tools/android-sdk/platform-tools' / ('adb.exe' if os.name == 'nt' else 'adb')))
@@ -70,7 +70,20 @@ if args.suite in ('journeys', 'backup-settings', 'stability', 'formats-macro') o
         if actual.get(path) != row['sha256']:
             raise ValueError(f'Synthetic source changed or missing: {row["name"]}')
     manifest['fixture_sha256'] = {row['name']: row['sha256'] for row in fixtures}
-if macro or args.suite == 'load':
+if args.suite == 'history-macro':
+    directory = ROOT / '.tools/fixtures/YeobaekHistory'
+    backup = directory / 'history.json'
+    files = json.loads(backup.read_text(encoding='utf-8'))['library']['books']
+    expected = {'history.json': sha256_file(backup)}
+    for book in files:
+        expected[f"Comics/{book['folder']}/{book['name']}"] = book['version']
+    # One traversal, including all not-yet-visible volumes. Never interpolate backup data into shell.
+    raw = output('shell', 'cd /sdcard/Download/YeobaekHistory && find . -type f -exec sha256sum {} +')
+    actual = {path.removeprefix('./'): digest for digest, path in (line.split(None, 1) for line in raw.splitlines())}
+    if actual != expected:
+        raise ValueError('Synthetic history library mismatch')
+    manifest['fixture_sha256'] = expected
+elif macro or args.suite == 'load':
     fixtures = json.loads((ROOT / '.tools/fixtures/fixtures.json').read_text(encoding='utf-8'))
     # Include the large TXT and thousand-file list workloads as well as YeobaekQA.
     # Batch checks to stay below host/device command-line limits for Korean paths.
@@ -99,18 +112,19 @@ if macro and 'package:' + pkg in output('shell', 'pm', 'list', 'packages', pkg).
     # Baseline/candidate may have different versionCodes. Both begin with a clean
     # dedicated benchmark app; external synthetic fixtures remain in place.
     command('uninstall', pkg)
-command('install', '-r', str(apk))
+# ABI-filtered Gradle builds carry android:testOnly. Keep release installs strict.
+command('install', '-r', *([] if args.variant == 'release' else ['-t']), str(apk))
 if native:
-    command('install', '-r', str(test_apk))
+    command('install', '-r', '-t', str(test_apk))
     runner = 'com.poyal.yeobaek.debug.test/androidx.test.runner.AndroidJUnitRunner'
     classes = ['ReaderEngineTest', 'PersistenceTest'] if args.suite == 'engine' else [f.stem for f in sorted((ROOT / 'app/src/androidTest/java/com/poyal/yeobaek').glob('*Test.kt')) if f.stem != 'EpubSoakTest']
     options = ['-e', 'class', ','.join('com.poyal.yeobaek.' + cls for cls in classes)]
 elif macro:
-    command('install', '-r', str(test_apk))
+    command('install', '-r', '-t', str(test_apk))
     command('shell', 'rm', '-rf', '/sdcard/Android/media/com.poyal.yeobaek.benchmarks')
     runner = 'com.poyal.yeobaek.benchmarks/androidx.test.runner.AndroidJUnitRunner'
     options = ['-e', 'androidx.benchmark.suppressErrors', 'EMULATOR', '-e', 'class',
-        'com.poyal.yeobaek.benchmarks.' + {'profile':'ReaderProfile', 'macro':'ReaderBenchmark', 'formats-macro':'FormatsBenchmark'}[args.suite] + (f'#{args.method}' if args.method else '')]
+        'com.poyal.yeobaek.benchmarks.' + {'profile':'ReaderProfile', 'macro':'ReaderBenchmark', 'formats-macro':'FormatsBenchmark', 'history-macro':'HistoryBenchmark'}[args.suite] + (f'#{args.method}' if args.method else '')]
 else:
     command('install', '-r', str(test_apk))
     runner = 'com.poyal.yeobaek.e2e/androidx.test.runner.AndroidJUnitRunner'
@@ -127,7 +141,8 @@ if args.test_class:
     options[options.index('class') + 1] = prefix + args.test_class + (f'#{args.method}' if args.method else '')
 if macro:
     options.extend(['-e', 'theme', args.theme])
-    command('shell', 'rm', '-rf', '/sdcard/Android/data/com.poyal.yeobaek.benchmarks/files/journeys')
+    if args.suite != 'history-macro':
+        command('shell', 'rm', '-rf', '/sdcard/Android/data/com.poyal.yeobaek.benchmarks/files/journeys')
 requested_classes = options[options.index('class') + 1].split(',')
 options.extend(['-e', 'verifiedAvd', avd])
 module = 'app/src/androidTest' if native else 'benchmark/src/main' if macro else 'e2e/src/main'
@@ -216,6 +231,7 @@ if not (native or macro):
     command('pull', '/sdcard/Android/data/com.poyal.yeobaek.e2e/files', str(out/'device'))
 if macro:
     command('pull', '/sdcard/Android/media/com.poyal.yeobaek.benchmarks', str(out/'benchmark'))
+    # History uses trace metrics only. Android 11 restricts access to Android/data.
     if args.suite in ('macro', 'formats-macro'):
         command('pull', '/sdcard/Android/data/com.poyal.yeobaek.benchmarks/files/journeys', str(out/'journeys'))
 print(raw[-5000:], flush=True)
