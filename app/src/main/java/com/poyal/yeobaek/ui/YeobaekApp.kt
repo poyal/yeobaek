@@ -97,8 +97,8 @@ import java.util.Locale
         }
     }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::connect) }
-    val bookPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::reconnectBook) }
-    val imageFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::reconnectImageFolder) }
+    val bookPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), vm::finishReconnect)
+    val imageFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), vm::finishReconnect)
     val chooseFolder = { folderPicker.launch(app.tree.takeIf(String::isNotEmpty)?.let(Uri::parse)) }
     BackHandler(state.hasReader || state.screen != "folder" || state.path.size > 1 || state.sheet != null) {
         if (state.readingEnd?.opening == true) {
@@ -196,8 +196,8 @@ import java.util.Locale
         AlertDialog(shape = RoundedCornerShape(8.dp), modifier = Modifier.semantics { testTagsAsResourceId = true }, onDismissRequest = vm::clearError, title = { Text("잠시 확인해 주세요") }, text = { Text(error) },
             confirmButton = { PaperButton("확인", "error_close", onClick = vm::clearError) },
             dismissButton = {
-                if (state.missingBook?.format == "IMAGE_FOLDER") PaperButton("폴더 다시 찾기", "find_missing_folder", outlined = true, onClick = { vm.clearError(); imageFolderPicker.launch(null) })
-                else if (state.missingBook != null) PaperButton("파일 다시 찾기", "find_missing_book", outlined = true, onClick = { vm.clearError(); bookPicker.launch(arrayOf("*/*")) })
+                if (state.missingBook?.format == "IMAGE_FOLDER") PaperButton("폴더 다시 찾기", "find_missing_folder", outlined = true, onClick = { vm.beginReconnect(); imageFolderPicker.launch(null) })
+                else if (state.missingBook != null) PaperButton("파일 다시 찾기", "find_missing_book", outlined = true, onClick = { vm.beginReconnect(); bookPicker.launch(arrayOf("*/*")) })
                 else if (state.failedEntry != null && error.contains("인코딩")) PaperButton("인코딩 선택", "error_encoding", outlined = true, onClick = { vm.clearError(); vm.sheet("encoding", state.failedEntry) })
             })
     }

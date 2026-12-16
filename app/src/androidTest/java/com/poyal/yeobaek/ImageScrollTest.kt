@@ -192,18 +192,23 @@ class ImageScrollTest {
 
     @Test fun fastDragShowsPreparedSectionsOfTallFolderImage() = checkFirstFrame(tallFolderImage = true)
 
-    @Test fun completedTallLastPageRestoresItsActualScrollPosition() {
+    @Test fun tallLastPageRequiresReachingTheBottomInBothModes() {
         openScrollFixture(tallFolderImage = true)
         compose.runOnIdle {
+            assertFalse(view.locator().completed)
             view.move(ImageLocator(y = .25f))
             val saved = view.locator()
-            assertTrue(saved.completed)
+            assertFalse(saved.completed)
             assertEquals(.25f, saved.y, .001f)
+            view.move(ImageLocator(y = 1f))
+            assertTrue(view.locator().completed)
             view.move(saved)
             assertEquals(saved.y, view.locator().y, .001f)
             view.configure(ImagePreferences(mode = ImageMode.PAGED, pagedFit = ImageFit.WIDTH), Color.WHITE)
-            assertTrue(view.locator().completed)
+            assertFalse(view.locator().completed)
             assertEquals(saved.y, view.locator().y, .001f)
+            view.move(ImageLocator(y = 1f))
+            assertTrue(view.locator().completed)
         }
     }
 

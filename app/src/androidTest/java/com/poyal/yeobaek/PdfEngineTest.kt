@@ -1,9 +1,13 @@
 package com.poyal.yeobaek
 
 import android.graphics.*
+import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import com.poyal.yeobaek.data.Book
+import com.poyal.yeobaek.data.LibraryDatabase
 import com.poyal.yeobaek.pdf.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -67,6 +71,42 @@ class PdfEngineTest {
             } finally { doc.close() }
         }
     }
+    @Test fun nextSearchPageRetainsExcerptsAndMissingCacheAllowsANewSearch() = runBlocking {
+        fixture("large.pdf") { engine, file ->
+            val database = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+            val cache = File(context.cacheDir, "pdf-results-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+            val reader = PdfReaderController(this, database.library(), cache) { fail(it) }
+            try {
+                val book = Book("test", "test", "content://test/pdf", file.name, "", format = "PDF")
+                reader.show(OpenPdf(book, engine.open(file), PdfLocator()))
+                withTimeout(60000) {
+                    reader.startSearch("Searchable")
+                    val results = reader.search.first { !it.running }
+                    assertNull(results.error)
+                    assertEquals(500L, results.count)
+                    reader.moreResults()
+                    val next = reader.search.first { it.rowStart == 100L || it.error != null }
+                    assertNull(next.error)
+                    assertEquals((100 until 200).toList(), next.rows.map { it.page })
+                    assertTrue(next.rows.all { it.excerpt.contains("Searchable") })
+                    assertTrue(cache.listFiles()!!.single().delete())
+                    reader.moreResults()
+                    val failed = reader.search.first { it.error != null }
+                    assertTrue(failed.rows.isEmpty())
+                    assertEquals("Searchable", failed.query)
+                    reader.startSearch("page 500")
+                    val retry = reader.search.first { !it.running }
+                    assertNull(retry.error)
+                    assertEquals(499, retry.rows.single().page)
+                }
+            } finally {
+                reader.close()
+                database.close()
+                cache.deleteRecursively()
+            }
+        }
+    }
+
     @Test fun cancellingTilesKeepsTheConnectionUsable() = runBlocking {
         fixture("mixed.pdf") { engine, file ->
             val doc = engine.open(file)

@@ -19,7 +19,31 @@ enum class FolderSort { NAME, MODIFIED, SIZE }
     val screen: ScreenSettings = ScreenSettings(),
     val sort: FolderSort = FolderSort.NAME,
     val crops: Map<String, CropRect> = emptyMap(),
+    val explicitFields: Set<String> = emptySet(),
 ) {
+    internal fun mergeDisplaySettings(incoming: ReaderSettings): ReaderSettings {
+        // Older backups have no presence flags. Preserve their non-default local values.
+        val defaults = ScreenSettings()
+        fun <T> pick(field: String, local: T, default: T, other: T) =
+            if (field in explicitFields || local != default) local else other
+        return copy(
+            screen = ScreenSettings(
+                pick("brightness", screen.brightness, defaults.brightness, incoming.screen.brightness),
+                pick("rotation", screen.rotation, defaults.rotation, incoming.screen.rotation),
+                pick("awake", screen.awake, defaults.awake, incoming.screen.awake),
+            ),
+            sort = pick("sort", sort, FolderSort.NAME, incoming.sort),
+            explicitFields = explicitFields + incoming.explicitFields,
+        )
+    }
+
+    internal fun resetScope(scope: String): ReaderSettings {
+        val pagePrefix = if (scope.startsWith("book:") && scope.endsWith(":IMAGE"))
+            scope.removePrefix("book:").removeSuffix("IMAGE") else null
+        return copy(overrides = overrides - scope,
+            crops = if (pagePrefix == null) crops else crops.filterKeys { !it.startsWith(pagePrefix) })
+    }
+
     fun fields(format: String, bookId: String?): Map<String, String> =
         overrides["common:$format"].orEmpty() +
             overrides["folder:${folders[bookId]}:$format"].orEmpty() +
@@ -50,7 +74,7 @@ class ReaderSettingsStore(private val context: Context) {
     suspend fun fields(scope: String, changes: Map<String, String>) = update {
         it.copy(overrides = it.overrides + (scope to (it.overrides[scope].orEmpty() + changes)))
     }
-    suspend fun reset(scope: String) = update { it.copy(overrides = it.overrides - scope) }
+    suspend fun reset(scope: String) = update { it.resetScope(scope) }
 }
 
 /** Only changed fields are written. A size override never freezes the common font or paper. */

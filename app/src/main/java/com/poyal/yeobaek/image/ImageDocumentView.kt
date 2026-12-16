@@ -394,12 +394,9 @@ class ImageDocumentView(context: Context) : View(context) {
         val r = rect(slot)
         val c = crop(page, half)
         val savedHalf = if (half < 0 && page == focus && !pages[page].measured) segment else half
-        val completed = if (preferences.mode == ImageMode.VERTICAL) {
-            val finalRow = rowPages.lastIndex
-            // A tall final page can still have plenty of scroll remaining. Short pages can
-            // be fully visible while the reading anchor is on the preceding page.
-            pages.last().measured && (slot == finalRow || total <= scroll + contentHeight + 1f ||
-                pageStart(finalRow) <= scroll + contentHeight / 2f)
+        // A single image or the last spread can be many viewports tall.
+        val completed = total <= scroll + contentHeight + 1f && if (preferences.mode == ImageMode.VERTICAL) {
+            pages.last().measured
         } else lastSpread && currentGroup.all { pages[it].measured }
         return ImageLocator(page, pages[page].key, c.left + (-r.left / r.width()).coerceIn(0f, 1f) * c.width,
             c.top + ((topPad - r.top + readingScroll - scroll) / r.height()).coerceIn(0f, 1f) * c.height, zoom,

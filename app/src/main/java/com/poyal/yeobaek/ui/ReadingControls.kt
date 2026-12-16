@@ -165,11 +165,19 @@ import kotlin.math.min
         }
         Rule(); Text("독서 화면 · 모든 책 공통")
         val screen = settings.screen
-        LabeledSwitch("시스템 밝기 사용", screen.brightness < 0, "brightness_system") { vm.setScreen(screen.copy(brightness = if (it) -1f else .5f)) }
-        if (screen.brightness >= 0) SettingSlider("밝기", screen.brightness, .02f..1f, "reader_brightness") { vm.setScreen(screen.copy(brightness = it)) }
+        LabeledSwitch("시스템 밝기 사용", screen.brightness < 0, "brightness_system") { system ->
+            vm.setScreen("brightness") { it.copy(brightness = if (system) -1f else .5f) }
+        }
+        if (screen.brightness >= 0) SettingSlider("밝기", screen.brightness, .02f..1f, "reader_brightness") { value ->
+            vm.setScreen("brightness") { it.copy(brightness = value) }
+        }
         ChoiceGroup(listOf("SYSTEM", "PORTRAIT", "LANDSCAPE"), screen.rotation,
-            label = { when (it) { "PORTRAIT" -> "세로"; "LANDSCAPE" -> "가로"; else -> "자동 회전" } }, tag = { "rotation_$it" }) { vm.setScreen(screen.copy(rotation = it)) }
-        LabeledSwitch("읽는 동안 화면 켜두기", screen.awake, "reader_awake") { vm.setScreen(screen.copy(awake = it)) }
+            label = { when (it) { "PORTRAIT" -> "세로"; "LANDSCAPE" -> "가로"; else -> "자동 회전" } }, tag = { "rotation_$it" }) { value ->
+                vm.setScreen("rotation") { it.copy(rotation = value) }
+            }
+        LabeledSwitch("읽는 동안 화면 켜두기", screen.awake, "reader_awake") { value ->
+            vm.setScreen("awake") { it.copy(awake = value) }
+        }
     }
 }
 

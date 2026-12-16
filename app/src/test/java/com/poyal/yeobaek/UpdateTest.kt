@@ -118,6 +118,25 @@ class UpdateTest {
         now += 6000; failed = false; controller.check()
         assertEquals(CheckStatus.AVAILABLE, controller.state.value.check); assertEquals(2, requests)
     }
+    @Test fun cancelledVerificationCanBeRetriedWithoutRecreatingController() = runTest {
+        val downloads = Downloads().apply {
+            status = TransferStatus.READY
+            beforeVerify = { kotlinx.coroutines.awaitCancellation() }
+        }
+        val memory = Memory(UpdateRecord(release = release, download = DownloadRecord(1L, release, "x.apk")))
+        val controller = UpdateController("0.1.0", object : ReleaseSource {
+            override suspend fun latest() = release
+        }, memory, downloads, backgroundScope)
+        val check = launch { controller.refreshDownload() }
+        runCurrent()
+        assertEquals(TransferStatus.VERIFYING, controller.state.value.transfer)
+        check.cancel()
+        check.join()
+        downloads.beforeVerify = {}
+        controller.refreshDownload()
+        assertEquals(TransferStatus.READY, controller.state.value.transfer)
+        assertEquals(1, downloads.verifications)
+    }
     @Test fun downloadsResumeReuseVerifiedBytesAndRecheckBeforeEveryInstall() = runTest {
         val memory = Memory(UpdateRecord(release, 1000, 1000))
         val downloads = Downloads()

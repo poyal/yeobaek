@@ -3,7 +3,9 @@ package com.poyal.yeobaek.pdf
 import com.poyal.yeobaek.data.Book
 import com.poyal.yeobaek.data.PdfPosition
 import java.io.File
-import java.io.RandomAccessFile
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
 import java.util.UUID
 
 data class PdfPageSize(val width: Int, val height: Int)
@@ -21,22 +23,42 @@ data class PdfTextRange(val page: Int, val start: Int, val count: Int, val text:
 data class PdfRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
 data class PdfSearchBatch(val matches: List<PdfMatch>, val next: Int, val textCount: Int)
 
-/** Fixed-size disk index: even repeated words in a large document do not grow the UI heap. */
+/** Keep one offset per result page. Excerpts stay on disk until their page is displayed. */
 class PdfSearchIndex(val file: File) {
+    private val offsets = ArrayList<Long>()
+    private var length = 0L
     var count = 0L; private set
     @Synchronized fun append(hits: List<PdfMatch>) {
-        RandomAccessFile(file, "rw").use { out ->
-            out.seek(count * 12)
-            for (hit in hits) { out.writeInt(hit.page); out.writeInt(hit.start); out.writeInt(hit.count) }
-            count += hits.size
+        if (hits.isEmpty()) return
+        if (file.length() != length) throw IOException("검색 캐시를 다시 만들어 주세요.")
+        val bytes = DataOutputStream(java.io.FileOutputStream(file, true).buffered()).use { out ->
+            hits.forEachIndexed { i, hit ->
+                if ((count + i) % 100L == 0L) offsets.add(length + out.size())
+                out.writeInt(hit.page)
+                out.writeInt(hit.start)
+                out.writeInt(hit.count)
+                out.writeUTF(hit.excerpt.take(120))
+            }
+            out.size()
         }
+        length += bytes
+        count += hits.size
     }
     @Synchronized fun at(index: Long): PdfMatch {
         require(index in 0 until count)
-        return RandomAccessFile(file, "r").use { it.seek(index * 12); PdfMatch(it.readInt(), it.readInt(), it.readInt()) }
+        return page(index, 1).single()
     }
-    @Synchronized fun page(start: Long, limit: Int = 100): List<PdfMatch> =
-        (start until minOf(count, start + limit)).map(::at)
+    @Synchronized fun page(start: Long, limit: Int = 100): List<PdfMatch> {
+        require(start >= 0 && limit in 1..100)
+        if (start >= count) return emptyList()
+        return file.inputStream().use { stream ->
+            stream.channel.position(offsets[(start / 100).toInt()])
+            val input = DataInputStream(stream.buffered())
+            fun read() = PdfMatch(input.readInt(), input.readInt(), input.readInt(), input.readUTF())
+            repeat((start % 100).toInt()) { read() }
+            List(minOf(count - start, limit.toLong()).toInt()) { read() }
+        }
+    }
 }
 
 internal object PdfProtocol {

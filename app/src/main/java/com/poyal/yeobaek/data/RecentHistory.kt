@@ -25,8 +25,20 @@ internal fun Book.isVolume() = format == "IMAGE_FOLDER" || format == "IMAGE_ARCH
 
 /** A standalone document grant cannot enumerate siblings. Reuse an exact match in the connected tree. */
 internal fun FolderSource.seriesParent(parentKey: String, group: List<Book>, knownPath: List<DocumentEntry>): DocumentEntry? =
-    group.firstNotNullOfOrNull { recordedParent(it.uri, parentKey) }
+    group.firstAvailableParent { recordedParent(it.uri, parentKey) }
         ?: knownPath.lastOrNull { it.directory && key(it.uri) == parentKey }
+
+internal fun List<Book>.firstAvailableParent(lookup: (Book) -> DocumentEntry?): DocumentEntry? =
+    firstNotNullOfOrNull {
+        try { lookup(it) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { null }
+    }
+
+internal fun nextVisibleParent(rows: Set<String>, parents: Map<String, String>, checked: Set<String>,
+                               updated: Set<String>): String? = rows.firstNotNullOfOrNull { row ->
+    parents[row]?.takeUnless { it in checked || it in updated }
+}
 
 internal class RecentCatalog(val books: List<Book>, parents: Map<String, String>, index: Map<String, FolderSeries>) {
     private val series = buildMap<String, ComicSeries> {
@@ -182,11 +194,10 @@ internal class RecentHistory(
                 // On a warm visit validate only visible parents. Scrolling costs O(visible rows).
                 // On the first visit prioritize visible groups before filling the remaining gaps.
                 val visible = if (recent) visibleKeys else flowOf(emptySet())
-                visible.collect { rows ->
+                visible.collect {
                     if (generation != request) return@collect
-                    val requested = rows.mapNotNullTo(linkedSetOf()) { rowParents[it] }
-                    requested.addAll(pending)
-                    pending.clear()
+                    var viewport = emptySet<String>()
+                    var checkingVisible = false
                     var batch = 0
                     val updated = mutableSetOf<String>()
                     fun commit() {
@@ -195,7 +206,17 @@ internal class RecentHistory(
                         checked.addAll(updated)
                         updated.clear()
                     }
-                    for (key in requested) {
+                    while (true) {
+                        // A slow provider may have finished after the user scrolled elsewhere.
+                        val rows = if (recent) visibleKeys.value else emptySet()
+                        if (viewport != rows) { viewport = rows; checkingVisible = true; batch = 0 }
+                        val priority = if (checkingVisible) nextVisibleParent(rows, rowParents, checked, updated) else null
+                        if (priority == null && checkingVisible) {
+                            commit()
+                            checkingVisible = false
+                        }
+                        val key = priority ?: pending.firstOrNull() ?: break
+                        pending.remove(key)
                         if (key in checked) continue
                         val result = resolve(key, groups.getValue(key), knownPath, hint?.takeIf { hintKey == key })
                         currentCoroutineContext().ensureActive()

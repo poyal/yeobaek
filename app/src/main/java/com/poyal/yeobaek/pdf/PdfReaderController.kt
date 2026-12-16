@@ -106,12 +106,19 @@ class PdfReaderController(private val scope: CoroutineScope, private val dao: Li
         val doc = opened ?: return
         val previousJob = searchJob
         val previousIndex = searchIndex
-        cancelSearch(); if (query.isBlank()) { search.value = PdfSearchState(); highlight.value = null; return }
+        cancelSearch()
+        searchIndex = null
+        highlight.value = null
+        if (previousIndex != null) scope.launch(Dispatchers.IO) {
+            previousJob?.join()
+            previousIndex.file.delete()
+        }
+        if (query.isBlank()) { search.value = PdfSearchState(); return }
         searchOrigin = searchOrigin ?: locator.value
         val index = PdfSearchIndex(File(cache, "pdf-search-${UUID.randomUUID()}")); searchIndex = index
         search.value = PdfSearchState(query = query, running = true)
         searchJob = scope.launch {
-            previousJob?.join(); withContext(Dispatchers.IO) { previousIndex?.file?.delete() }
+            previousJob?.join()
             var textCount = 0L
             try {
                 for (page in doc.document.pages.indices) {
@@ -121,8 +128,13 @@ class PdfReaderController(private val scope: CoroutineScope, private val dao: Li
                         val batch = doc.document.search(page, query, start)
                         if (start == 0) textCount += batch.textCount
                         withContext(Dispatchers.IO) { index.append(batch.matches) }
-                        val rows = if (search.value.rows.size < 100) (search.value.rows + batch.matches).take(100) else search.value.rows
-                        search.update { it.copy(count = index.count, rows = rows) }
+                        search.update { state ->
+                            val skip = (state.rowStart + state.rows.size - (index.count - batch.matches.size))
+                                .coerceIn(0, batch.matches.size.toLong()).toInt()
+                            val rows = if (state.rows.size >= 100) state.rows else
+                                (state.rows + batch.matches.drop(skip)).take(100)
+                            state.copy(count = index.count, rows = rows)
+                        }
                         start = batch.next
                         yield()
                     } while (start >= 0)
@@ -145,14 +157,33 @@ class PdfReaderController(private val scope: CoroutineScope, private val dao: Li
                 move(PdfLocator(match.page, y = ((range.rects.firstOrNull()?.top ?: 0f) - .03f).coerceAtLeast(0f)))
                 search.update { it.copy(index = index) }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error(e.message ?: "검색 위치로 이동하지 못했습니다.") }
+            catch (e: Exception) {
+                if (searchIndex === results) error(e.message ?: "검색 위치로 이동하지 못했습니다.")
+            }
         }
     }
     fun moreResults() {
         val index = searchIndex ?: return; val from = search.value.rowStart + 100
+        if (from >= search.value.count) return
         scope.launch {
-            val rows = withContext(Dispatchers.IO) { index.page(from) }
-            if (searchIndex === index) search.update { it.copy(rows = rows, rowStart = from) }
+            try {
+                while (searchIndex === index && search.value.rowStart + 100 == from) {
+                    val rows = withContext(Dispatchers.IO) { index.page(from) }
+                    if (searchIndex !== index || search.value.rowStart + 100 != from) return@launch
+                    // A batch may have finished while the last partial page was being read.
+                    if (rows.size < 100 && from + rows.size < search.value.count) continue
+                    search.update { it.copy(rows = rows, rowStart = from) }
+                    break
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: java.io.IOException) {
+                if (searchIndex === index) {
+                    cancelSearch()
+                    searchIndex = null
+                    search.update { PdfSearchState(query = it.query, error = "검색 결과를 읽지 못했습니다. 다시 검색해 주세요.") }
+                    withContext(Dispatchers.IO) { index.file.delete() }
+                }
+            }
         }
     }
     fun returnFromSearch() { searchOrigin?.let(::move); highlight.value = null; searchOrigin = null }

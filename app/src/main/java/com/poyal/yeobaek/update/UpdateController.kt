@@ -182,7 +182,8 @@ class UpdateController(
                 }
                 ready(download)
             }
-        } catch (e: Exception) { failedId = current?.id; transferFailure(e, current?.release, current?.id) }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failedId = current?.id; transferFailure(e, current?.release, current?.id) }
         finally { downloadLock.unlock() }
     }
     private fun ready(current: DownloadRecord) {
@@ -227,7 +228,8 @@ class UpdateController(
             if (!isInstallationCurrent(prepared)) return@withLock null
             ready(download)
             prepared
-        } catch (e: Exception) { failedId = current?.id; transferFailure(e, current?.release, current?.id); null }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { failedId = current?.id; transferFailure(e, current?.release, current?.id); null }
     }
     fun isInstallationCurrent(copy: InstallationCopy): Boolean = state.value.let {
         it.release == copy.download.release && it.transferRelease == copy.download.release &&

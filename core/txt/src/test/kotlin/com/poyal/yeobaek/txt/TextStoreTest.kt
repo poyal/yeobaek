@@ -25,6 +25,13 @@ class TextStoreTest {
                 assertEquals(expected.substring(at, minOf(at + 100, expected.length)), doc.read(at.toLong(), 100))
         }
     }
+    @Test fun pkTextIsNotAnArchive() = temporary { dir ->
+        val text = "PK로 시작하는 문장"
+        assertEquals(text, TextStore(dir).prepare({ text.byteInputStream() }).read(0, 100))
+        for (header in listOf("PK\u0003\u0004", "PK\u0005\u0006", "PK\u0007\u0008")) {
+            assertThrows(TextFailure::class.java) { TextStore(dir).prepare({ header.byteInputStream() }) }
+        }
+    }
     @Test fun koreanLegacyEncoding() = temporary { dir ->
         val text = "가나다 똠 뷁 한글입니다.\n".repeat(3000)
         val bytes = text.toByteArray(Charset.forName("x-windows-949"))

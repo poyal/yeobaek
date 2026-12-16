@@ -14,6 +14,30 @@ class RecentHistoryTest {
     private fun entry(title: String, id: String) =
         DocumentEntry(id, "source:$id", title, false, null, null, "application/zip")
 
+    @Test fun failedFirstParentDoesNotHideOtherVolumesOrSwallowCancellation() {
+        val parent = entry("작품", "root")
+        assertEquals(parent, pair.firstAvailableParent {
+            if (it == pair.first()) throw java.io.FileNotFoundException()
+            parent
+        })
+        assertNull(pair.firstAvailableParent { throw SecurityException() })
+        assertThrows(java.util.concurrent.CancellationException::class.java) {
+            pair.firstAvailableParent { throw java.util.concurrent.CancellationException() }
+        }
+    }
+
+    @Test fun newViewportTakesPriorityBeforePendingParentsAndSkipsDuplicates() {
+        val parents = (1..8).associate { "book$it" to "folder$it" } + ("series:folder8" to "folder8")
+        val checked = mutableSetOf<String>()
+        val updated = mutableSetOf<String>()
+        assertEquals("folder1", nextVisibleParent(parents.keys, parents, checked, updated))
+        checked.add("folder1")
+        val scrolled = setOf("book1", "book8", "series:folder8")
+        assertEquals("folder8", nextVisibleParent(scrolled, parents, checked, updated))
+        updated.add("folder8")
+        assertNull(nextVisibleParent(scrolled, parents, checked, updated))
+    }
+
     @Test fun parentIncludesUnreadAndSourceMembershipIsChecked() {
         val files = listOf(entry("작품 1권.zip", "1"), entry("작품 3권.zip", "3"))
         val single = classifySeries("작품", files, pair) { it }

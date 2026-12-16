@@ -30,6 +30,29 @@ import java.io.File
     val library: LibrarySnapshot, val settings: ReaderSettings, val theme: AppTheme)
 data class BackupPreview(val backup: ReadingBackup, val conflicts: Int)
 
+/** Keep the local identity for future per-book settings, but exclude forgotten books from exports. */
+internal fun ReadingBackup.withoutForgottenBooks(): ReadingBackup {
+    val hidden = library.books.filter { it.openedAt == 0L }.mapTo(mutableSetOf()) { it.id }
+    if (hidden.isEmpty()) return this
+    // Legacy imports can have valid records with no opening timestamp.
+    with(library) {
+        positions.forEach { hidden.remove(it.bookId) }
+        bookmarks.forEach { hidden.remove(it.bookId) }
+        pdfPositions.forEach { hidden.remove(it.bookId) }
+        pdfBookmarks.forEach { hidden.remove(it.bookId) }
+        imagePositions.forEach { hidden.remove(it.bookId) }
+        imageBookmarks.forEach { hidden.remove(it.bookId) }
+        epubPositions.forEach { hidden.remove(it.bookId) }
+        epubBookmarks.forEach { hidden.remove(it.bookId) }
+    }
+    return copy(library = library.copy(books = library.books.filterNot { it.id in hidden }),
+        settings = settings.copy(
+            overrides = settings.overrides.filterKeys { !it.startsWith("book:") || it.substringAfter(':').substringBefore(':') !in hidden },
+            folders = settings.folders - hidden,
+            crops = settings.crops.filterKeys { it.substringBefore(':') !in hidden },
+        ))
+}
+
 /** Journal makes a DB + DataStore import restartable; all writes are insert/merge-if-missing. */
 @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 class ReadingBackups(private val context: Context, private val dao: LibraryDao,
@@ -44,6 +67,7 @@ class ReadingBackups(private val context: Context, private val dao: LibraryDao,
             "common:PDF" to ReaderSettingValues.pdf(prefs.pdf.first()), "common:IMAGE" to ReaderSettingValues.image(prefs.image.first()))
         val merged = globals.mapValues { (key, values) -> values + extra.overrides[key].orEmpty() } + extra.overrides.filterKeys { it !in globals }
         val value = ReadingBackup(library = dao.snapshot(), settings = extra.copy(overrides = merged), theme = prefs.app.first().theme)
+            .withoutForgottenBooks()
         val bytes = json.encodeToString(value).toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_BYTES) { "백업이 32MiB를 초과합니다." }
         (context.contentResolver.openOutputStream(uri, "wt") ?: error("백업 파일을 열지 못했습니다.")).use { it.write(bytes) }
@@ -101,11 +125,10 @@ class ReadingBackups(private val context: Context, private val dao: LibraryDao,
             }
             val imported = incoming.overrides.mapKeys { mapped(it.key) }
             val keys = imported.keys + current.overrides.keys + existing.keys
-            current.copy(overrides = keys.associateWith { imported[it].orEmpty() + existing[it].orEmpty() + current.overrides[it].orEmpty() },
+            current.mergeDisplaySettings(incoming).copy(overrides = keys.associateWith { imported[it].orEmpty() + existing[it].orEmpty() + current.overrides[it].orEmpty() },
                 folders = incoming.folders.mapKeys { aliases[it.key] ?: it.key } + current.folders,
                 crops = incoming.crops.mapKeys { (key, _) -> val id = key.substringBefore(':'); "${aliases[id] ?: id}:${key.substringAfter(':')}" } + current.crops,
-                screen = if (current.screen == ScreenSettings()) incoming.screen else current.screen,
-                sort = if (current.sort == FolderSort.NAME) incoming.sort else current.sort)
+            )
         }
         prefs.restoreThemeIfMissing(value.theme)
     }

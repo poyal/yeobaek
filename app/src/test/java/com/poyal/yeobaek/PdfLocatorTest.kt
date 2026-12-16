@@ -11,6 +11,19 @@ class PdfLocatorTest {
         assertEquals(.25f, PdfLocator(2, y = .5f).progress(10), .0001f)
         assertEquals(1f, PdfLocator(9, completed = true).progress(10), 0f)
     }
+    @Test fun searchExcerptsSurviveUnevenBatchesAndPageBoundaries() {
+        val file = File.createTempFile("pdf-search", ".idx")
+        try {
+            val index = PdfSearchIndex(file)
+            val hits = List(223) { PdfMatch(it / 11, it * 3, 2, "본문 📖 $it") }
+            hits.chunked(41).forEach(index::append)
+            assertEquals(hits.slice(100..199), index.page(100))
+            assertEquals(hits.drop(199), index.page(199))
+            assertEquals(hits.last(), index.at(222))
+            assertTrue(file.delete())
+            assertThrows(java.io.IOException::class.java) { index.page(100) }
+        } finally { file.delete() }
+    }
     @Test fun searchIndexRetainsResultsBeyondTheFirstPage() {
         val file = File.createTempFile("pdf-search", ".idx")
         try {

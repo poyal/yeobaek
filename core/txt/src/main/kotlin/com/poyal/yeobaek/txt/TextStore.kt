@@ -50,7 +50,8 @@ class TextStore(private val root: File) {
             } }
             val hash = digest.digest().hex()
             val head = raw.inputStream().use { input -> val bytes = ByteArray(4); val n = input.read(bytes); bytes.copyOf(n.coerceAtLeast(0)) }.map { it.toInt() and 255 }
-            if (head == listOf(37, 80, 68, 70) || head.take(2) == listOf(80, 75) || head == listOf(137, 80, 78, 71))
+            val zip = head.take(2) == listOf(80, 75) && head.drop(2) in listOf(listOf(3, 4), listOf(5, 6), listOf(7, 8))
+            if (head == listOf(37, 80, 68, 70) || zip || head == listOf(137, 80, 78, 71))
                 throw TextFailure("현재는 TXT 파일만 읽을 수 있습니다.")
             if (head.take(4) == listOf(255, 254, 0, 0) || head.take(4) == listOf(0, 0, 254, 255))
                 throw TextFailure("UTF-32는 지원하지 않습니다. UTF-8 또는 UTF-16으로 저장해 주세요.")
