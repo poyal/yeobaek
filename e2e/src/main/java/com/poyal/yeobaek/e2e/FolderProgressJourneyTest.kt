@@ -67,7 +67,8 @@ class FolderProgressJourneyTest {
             j.node("folder_Story0000")
         }
         fun checkPercent() {
-            j.node("folder_Story0000")
+            // On short screens the row can be present while the progress ring is below the fold.
+            j.find("folder_Story0000")
             j.await("Expected one started book out of ten") {
                 hasProgress(j.instrumentation.uiAutomation.rootInActiveWindow, "폴더 진행률 10%")
             }
