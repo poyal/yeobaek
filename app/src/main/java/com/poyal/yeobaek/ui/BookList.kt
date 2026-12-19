@@ -32,7 +32,8 @@ import androidx.compose.ui.unit.sp
 import com.poyal.yeobaek.AppViewModel
 import com.poyal.yeobaek.data.*
 
-@Composable fun ReadingProgressCircle(progress: ReadingProgress, modifier: Modifier = Modifier) {
+@Composable fun ReadingProgressCircle(progress: ReadingProgress, modifier: Modifier = Modifier,
+    label: String = progress.label, description: String = progress.description) {
     val p = LocalPaper.current
     val color = when (progress.status) {
         ReadingStatus.UNREAD -> p.muted
@@ -40,10 +41,10 @@ import com.poyal.yeobaek.data.*
         ReadingStatus.READING -> if (progress.fraction == null) p.muted else if (p.surface.luminance() > .5f) Color(0xFF8A5A1F) else Color(0xFFE3B879)
     }
     val style = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.SemiBold)
-    val text = rememberTextMeasurer().measure(AnnotatedString(progress.label), style)
+    val text = rememberTextMeasurer().measure(AnnotatedString(label), style)
     val diameter = with(LocalDensity.current) { maxOf(48.dp, text.size.width.toDp() + 16.dp, text.size.height.toDp() + 16.dp) }
     Box(modifier.size(diameter).clearAndSetSemantics {
-        stateDescription = progress.description
+        stateDescription = description
         progress.fraction?.let { progressBarRangeInfo = ProgressBarRangeInfo(it.toFloat(), 0f..1f) }
     }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize().padding(3.dp)) {
@@ -54,7 +55,7 @@ import com.poyal.yeobaek.data.*
             val amount = (progress.fraction?.toFloat() ?: 0f).coerceAtMost(if (progress.status == ReadingStatus.COMPLETED) 1f else .999f)
             if (amount > 0) drawArc(color, -90f, 360f * amount, false, origin, area, style = Stroke(stroke, cap = StrokeCap.Round))
         }
-        Text(progress.label, style = style, color = color, maxLines = 1)
+        Text(label, style = style, color = color, maxLines = 1)
     }
 }
 

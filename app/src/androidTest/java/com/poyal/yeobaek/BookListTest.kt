@@ -5,6 +5,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -18,6 +19,44 @@ import org.junit.Test
 
 class BookListTest {
     @get:Rule val ui = createComposeRule()
+    @Test fun folderPercentAndVolumeFitAtLargeFontAndExposeDistinctDescriptions() {
+        var scale by mutableFloatStateOf(1f)
+        var position by mutableStateOf<FolderBookPosition?>(null)
+        var percent by mutableIntStateOf(51)
+        ui.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                YeobaekTheme(if (scale == 1f) AppTheme.LIGHT else AppTheme.DARK) {
+                    Column(Modifier.width(320.dp)) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Spacer(Modifier.width(48.dp))
+                            Box(Modifier.weight(1f).testTag("title")) {
+                                ImageBookTitle("아주 긴 작품 제목이 여기에 들어갑니다 10권.cbz", position)
+                            }
+                            Spacer(Modifier.width(48.dp))
+                        }
+                        FolderProgressCircle(percent, Modifier.testTag("folder_progress"))
+                    }
+                }
+            }
+        }
+        ui.onNodeWithTag("image_volume").assertDoesNotExist()
+        for (size in listOf(1f, 1.5f, 2f)) {
+            ui.runOnIdle { scale = size; position = null }
+            val title = ui.onNodeWithTag("title")
+            val before = title.fetchSemanticsNode().boundsInRoot
+            ui.runOnIdle { position = FolderBookPosition(10, 20) }
+            val number = ui.onNodeWithTag("image_volume").assertIsDisplayed()
+            number.assertContentDescriptionEquals("폴더 20권 중 10번째")
+            assertEquals(before, title.fetchSemanticsNode().boundsInRoot)
+            assertTrue(number.fetchSemanticsNode().boundsInRoot.right <= before.right)
+            ui.onNodeWithTag("folder_progress").assertIsDisplayed()
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "폴더 진행률 51%"))
+        }
+        ui.runOnIdle { percent = 100 }
+        ui.onNodeWithTag("folder_progress")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "폴더 완독 · 100%"))
+    }
+
     @Test fun percentageOnlyCircleAndMenuFitAtLargeFontWithoutOpeningTheBook() {
         var scale by mutableFloatStateOf(1f)
         var dark by mutableStateOf(false)

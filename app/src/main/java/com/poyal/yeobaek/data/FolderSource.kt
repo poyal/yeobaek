@@ -14,11 +14,14 @@ data class DocumentEntry(val id: String, val uri: String, val name: String, val 
     val epub get() = name.endsWith(".epub", true) || mime == "application/epub+zip"
     val txt get() = name.endsWith(".txt", true) || mime == "text/plain"
     val pdf get() = name.endsWith(".pdf", true) || mime == "application/pdf"
-    val image get() = com.poyal.yeobaek.image.ImageFormats.image(name) || mime in setOf("image/jpeg", "image/png", "image/webp", "image/bmp", "image/gif")
+    val image get() = isImageDocument(name, mime)
     val archive get() = com.poyal.yeobaek.image.ImageFormats.archive(name) || mime in setOf("application/zip", "application/x-rar-compressed", "application/vnd.rar", "application/x-7z-compressed")
     val supported get() = epub || txt || pdf || image || archive
     val formatLabel get() = when { epub -> "EPUB"; pdf -> "PDF"; image -> "이미지"; archive -> "압축 이미지"; else -> "TXT" }
 }
+private val imageTypes = setOf("image/jpeg", "image/png", "image/webp", "image/bmp", "image/gif")
+private fun isImageDocument(name: String, mime: String) = com.poyal.yeobaek.image.ImageFormats.image(name) || mime in imageTypes
+
 class FolderSource(private val resolver: ContentResolver) {
     private val projection = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
@@ -68,6 +71,20 @@ class FolderSource(private val resolver: ContentResolver) {
                         if (c.isNull(3)) null else c.getLong(3), if (c.isNull(4)) null else c.getLong(4), mime))
                 }
             }
+        } ?: throw FileNotFoundException("폴더 목록을 읽지 못했습니다.")
+    }
+    /** An image volume can have thousands of pages. Avoid sorting or allocating a page list. */
+    internal fun hasImages(folder: DocumentEntry, checkActive: () -> Unit): Boolean {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder.uri.toUri(), folder.id)
+        val columns = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+        return resolver.query(children, columns, null, null, null)?.use { cursor ->
+            if (cursor.count > 20_000) throw SourceLimit("폴더 하나에서 표시할 수 있는 항목은 20,000개까지입니다.")
+            while (cursor.moveToNext()) {
+                checkActive()
+                val mime = cursor.getString(1).orEmpty()
+                if (mime != DocumentsContract.Document.MIME_TYPE_DIR && isImageDocument(cursor.getString(0).orEmpty(), mime)) return@use true
+            }
+            false
         } ?: throw FileNotFoundException("폴더 목록을 읽지 못했습니다.")
     }
     fun checkFolder(uri: Uri, checkActive: () -> Unit): DocumentEntry {

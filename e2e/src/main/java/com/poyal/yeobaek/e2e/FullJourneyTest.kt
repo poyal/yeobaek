@@ -309,6 +309,12 @@ class FullJourneyTest {
         next("reader", "01b.txt", "reader")
         next("reader", "02.pdf", "pdf")
         next("pdf", "03.cbz", "image")
+        assertFalse("Volume should hide with the reader menu", j.exists("image_volume"))
+        j.chrome("image")
+        assertEquals("폴더 5권 중 4번째", j.node("image_volume").contentDescription)
+        assertEquals(1, j.page("image"))
+        j.body("image").click()
+        j.await("Image menu stayed visible") { !j.exists("image_footer") }
         next("image", "04.epub", "epub")
         j.chrome("epub"); j.ready("epub")
         j.click("epub_next")

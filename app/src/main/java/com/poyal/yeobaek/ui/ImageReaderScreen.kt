@@ -31,6 +31,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.poyal.yeobaek.AppViewModel
 import com.poyal.yeobaek.data.MenuVisibility
+import com.poyal.yeobaek.data.FolderBookPosition
 import com.poyal.yeobaek.image.*
 import com.poyal.yeobaek.pdf.PDF_INVERSION
 import kotlinx.coroutines.CancellationException
@@ -42,7 +43,20 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
     ImageCanvas.AUTO -> if (prefs.inverted) DarkPaper.alt else app.alt
 }
 
-@Composable fun ImageReaderScreen(vm: AppViewModel, opened: OpenImages, prefs: ImagePreferences, modifier: Modifier = Modifier) {
+@Composable internal fun ImageBookTitle(name: String, position: FolderBookPosition?) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(name, Modifier.weight(1f), fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (position != null) {
+            Text("${position.number}/${position.total}권",
+                Modifier.padding(start = 6.dp).testTag("image_volume").clearAndSetSemantics {
+                    contentDescription = "폴더 ${position.total}권 중 ${position.number}번째"
+                }, fontSize = 11.sp, lineHeight = 18.sp, maxLines = 1, color = LocalPaper.current.muted)
+        }
+    }
+}
+
+@Composable fun ImageReaderScreen(vm: AppViewModel, opened: OpenImages, prefs: ImagePreferences, modifier: Modifier = Modifier,
+    folderPosition: FolderBookPosition? = null) {
     val reader = vm.imageReader
     val zoomReset by reader.zoomReset.collectAsStateWithLifecycle()
     var consumedZoomReset by remember(opened.token) { mutableLongStateOf(zoomReset) }
@@ -96,7 +110,7 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
                     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
                         Tool(Icons.Outlined.ArrowBack, "닫기", "image_back", onClick = { vm.closeReader() })
                         Column(Modifier.weight(1f)) {
-                            Text(opened.book.name, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            ImageBookTitle(opened.book.name, folderPosition)
                             Text("${locator.page + 1} / ${pages.size} 페이지 · ${locator.readingProgress(pages.size).label}${if (prefs.splitWide && locator.segment >= 0) if (locator.segment == 0) " · 왼쪽" else " · 오른쪽" else ""}", Modifier.testTag("image_page"), fontSize = 11.sp, color = p.muted)
                         }
                         val marked = marks.any { it.matches(opened.book.version, locator) }

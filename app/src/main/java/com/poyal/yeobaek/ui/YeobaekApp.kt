@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -36,6 +37,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -117,7 +120,8 @@ import java.util.Locale
                 else if (showingImagePages) ImagePagesScreen(vm, state.imageReader!!, image)
                 else if (showingGeneralSettings) GeneralSettingsScreen(vm, app, chooseFolder)
                 else if (state.epubReader != null) EpubReaderScreen(vm, state.epubReader!!, epub, Modifier.weight(1f))
-                else if (state.imageReader != null) ImageReaderScreen(vm, state.imageReader!!, image, Modifier.weight(1f))
+                else if (state.imageReader != null) ImageReaderScreen(vm, state.imageReader!!, image, Modifier.weight(1f),
+                    state.readingEnd?.takeIf { it.token == state.imageReader?.token }?.folderPosition)
                 else if (state.pdfReader != null) PdfReaderScreen(vm, state.pdfReader!!, pdf, Modifier.weight(1f))
                 else if (state.reader != null) ReaderScreen(vm, state.reader!!, txt, Modifier.weight(1f))
                 else {
@@ -238,6 +242,7 @@ import java.util.Locale
     val p = LocalPaper.current
     val settings by vm.settings.collectAsStateWithLifecycle()
     val knownBooks by vm.books.collectAsStateWithLifecycle()
+    val reading by vm.folderReading.collectAsStateWithLifecycle()
     var query by rememberSaveable(state.path.lastOrNull()?.uri) { mutableStateOf("") }
     val entries = remember(state.entries, query, settings.sort) { sortEntries(state.entries.filter { it.name.contains(query, ignoreCase = true) }, settings.sort) }
     val booksBySource = remember(knownBooks) { knownBooks.associateBy { it.sourceKey } }
@@ -302,8 +307,15 @@ import java.util.Locale
                             Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) { FolderFileThumbnail(vm, entry) }
                             Text(entry.name, Modifier.weight(1f).padding(start = 12.dp, end = 8.dp), fontSize = 13.sp,
                                 lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val book = booksBySource[vm.entryKey(entry.uri)]?.takeIf { it.format == "IMAGE_FOLDER" }
-                            book?.let { ReadingProgressCircle(progress[it.id] ?: ReadingProgress.Unknown, Modifier.testTag("status_${entry.name}")) }
+                            val source = remember(entry.uri) { vm.entryKey(entry.uri) }
+                            val book = booksBySource[source]?.takeIf { it.format == "IMAGE_FOLDER" }
+                            if (source in reading.parents && !state.folderBusy && state.preparing == null) {
+                                key(state.folderRevision, reading) {
+                                    FolderStatus(vm.folderBooks, entry, reading, libraryList)
+                                }
+                            } else if (book != null && source in reading.started) {
+                                ReadingProgressCircle(progress[book.id] ?: ReadingProgress.Unknown, Modifier.testTag("status_${entry.name}"))
+                            }
                             Spacer(Modifier.width(48.dp))
                         }
                     }
@@ -322,6 +334,30 @@ import java.util.Locale
             }
         }
     }
+}
+
+@Composable private fun FolderStatus(books: FolderBooks, entry: DocumentEntry, reading: FolderReading, list: LazyListState) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var percent by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(lifecycle, entry.uri, list) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            snapshotFlow {
+                !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.any { it.key == entry.uri }
+            }.collectLatest { visible ->
+                if (visible && percent == null) {
+                    percent = try { books.percent(entry, reading) }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { null }
+                }
+            }
+        }
+    }
+    percent?.let { FolderProgressCircle(it, Modifier.testTag("status_${entry.name}")) }
+}
+
+@Composable internal fun FolderProgressCircle(percent: Int, modifier: Modifier = Modifier) {
+    val progress = ReadingProgress.at(percent / 100.0, percent == 100)
+    ReadingProgressCircle(progress, modifier, "$percent%", if (percent == 100) "폴더 완독 · 100%" else "폴더 진행률 $percent%")
 }
 
 @Composable private fun AppSettings(vm: AppViewModel, modifier: Modifier) {

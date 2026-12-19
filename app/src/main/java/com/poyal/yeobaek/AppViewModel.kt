@@ -23,6 +23,7 @@ data class UiState(
     val screen: String = "folder", val txtSettingsOrigin: String? = null,
     val path: List<DocumentEntry> = emptyList(), val entries: List<DocumentEntry> = emptyList(),
     val folderBusy: Boolean = false, val folderError: String? = null, val showAll: Boolean = false,
+    val folderRevision: Long = 0,
     val imageReader: OpenImages? = null, val changedImages: OpenImages? = null, val imageSettingsOrigin: String? = null, val imagePagesOrigin: String? = null,
     val pdfReader: OpenPdf? = null, val changedPdf: OpenPdf? = null, val pdfSettingsOrigin: String? = null,
     val epubReader: OpenEpub? = null, val changedEpub: OpenEpub? = null, val epubSettingsOrigin: String? = null,
@@ -100,6 +101,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
     val settings = savedSettings.stateIn(viewModelScope, SharingStarted.Eagerly, ReaderSettings())
     internal val recentHistory = RecentHistory(viewModelScope, folders, SeriesFile(application.cacheDir), openedBooks, savedSettings)
+    internal val folderBooks = FolderBooks(folders)
+    internal val folderReading = combine(openedBooks, libraryProgress, savedSettings.map { it.folders }.distinctUntilChanged(),
+        FolderReading.Companion::from).flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), FolderReading.Empty)
     val settingsScope = MutableStateFlow(SettingsScope.COMMON)
     private val backups = ReadingBackups(container, dao, prefs, settingsStore)
     val backupPreview = MutableStateFlow<BackupPreview?>(null)
@@ -346,6 +351,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         try { prefs.setFolder(uri.toString(), entry.name) } finally { releaseUnusedGrants() }
                     }
                 }
+                folderBooks.clear()
                 _ui.update { it.copy(path = listOf(entry), folderError = null, screen = "folder") }
                 queryFolder(uri.toString(), entry)
             } catch (e: CancellationException) { throw e }
@@ -366,18 +372,25 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             finally { _ui.update { it.copy(folderBusy = false) } }
         }
     }
-    private suspend fun queryFolder(tree: String, entry: DocumentEntry) {
-        val entries = withContext(Dispatchers.IO) { folders.list(tree, entry.id) { ensureActive() } }
+    private suspend fun queryFolder(tree: String, entry: DocumentEntry, nested: Boolean = false) {
+        val entries = withContext(Dispatchers.IO) {
+            folders.list(tree, entry.id) { ensureActive() }.also {
+                ensureActive()
+                if (nested) folderBooks.visited(entry, it)
+            }
+        }
         currentCoroutineContext().ensureActive()
         recentHistory.rememberListing(entry, entries)
-        _ui.update { it.copy(entries = entries, folderError = null) }
+        _ui.update { it.copy(entries = entries, folderError = null, folderRevision = it.folderRevision + 1) }
     }
     fun refresh() {
+        folderBooks.clear()
         val entry = ui.value.path.lastOrNull() ?: return if (app.value.tree.isNotEmpty()) loadRoot(app.value.tree) else Unit
         navigate(ui.value.path, entry)
     }
     fun foreground() {
-        if (!ui.value.hasReader && !ui.value.folderBusy) refresh()
+        if (ui.value.hasReader) folderBooks.clear()
+        else if (!ui.value.folderBusy) refresh()
     }
     fun enter(entry: DocumentEntry) {
         if (entry.directory) navigate(ui.value.path + entry, entry)
@@ -391,7 +404,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         folderJob?.cancel()
         folderJob = viewModelScope.launch {
             _ui.update { it.copy(folderBusy = true) }
-            try { queryFolder(entry.uri, entry); _ui.update { it.copy(path = path) } }
+            try { queryFolder(entry.uri, entry, nested = path.size > 1); _ui.update { it.copy(path = path) } }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { _ui.update { it.copy(folderError = message(e)) } }
             finally { _ui.update { it.copy(folderBusy = false) } }
@@ -405,11 +418,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             releaseUnusedGrants()
         }
         recentHistory.background()
+        folderBooks.clear()
         _ui.update { it.copy(path = emptyList(), entries = emptyList(), folderError = null, sheet = null) }
     }
     fun clearCache() = action {
         if (ui.value.preparing != null) return@action
         recentHistory.clear()
+        folderBooks.clear()
         withContext(Dispatchers.IO) { epubStore.clear(setOfNotNull(ui.value.epubReader?.document?.file, ui.value.changedEpub?.document?.file)) }
         withContext(Dispatchers.IO) { store.clear(setOfNotNull(ui.value.reader?.document?.version)); pdfStore.clear(setOfNotNull(ui.value.pdfReader?.document?.file, ui.value.changedPdf?.document?.file)); imageStore.clear(); thumbnails.clear() }
         _ui.update { it.copy(sheet = null) }
@@ -771,6 +786,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun background() {
         recentHistory.background()
+        if (ui.value.readingEnd?.loading == false) readingEndJob?.cancel()
         action { flushPosition() }
     }
     fun closeReader() = action {
@@ -800,8 +816,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     val entries = if (parent == null) emptyList() else sortEntries(folders.list(parent.uri, parent.id) { ensureActive() }, settings.value.sort)
                     val current = folders.info(book.uri)
                     val next = nextReadingEntry(entries, current.id) { folder ->
-                        ensureActive()
-                        folders.list(folder.uri, folder.id) { ensureActive() }.any { !it.directory && it.image }
+                        folderBooks.containsImages(folder) { ensureActive() }
                     }
                     ReadingEnd(token, loading = false, next = next, path = path, entries = entries)
                 }
@@ -810,6 +825,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             if (readerToken() == token) {
                 result.path.lastOrNull()?.let { recentHistory.rememberListing(it, result.entries) }
                 _ui.update { if (it.readingEnd?.token == token) it.copy(readingEnd = result) else it }
+                // Publish Next first. A slow or unavailable sibling must not hold up navigation.
+                val parent = result.path.lastOrNull() ?: return@launch
+                if (!book.isVolume()) return@launch
+                val position = try { folderBooks.position(parent, result.entries, book.sourceKey) }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { null }
+                if (position != null && readerToken() == token) _ui.update { state ->
+                    val end = state.readingEnd
+                    if (end?.token == token) state.copy(readingEnd = end.copy(folderPosition = position)) else state
+                }
             }
         }
     }
