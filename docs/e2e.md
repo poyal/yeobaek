@@ -176,6 +176,8 @@ M0에서 기준 기기의 모델·RAM·SoC·OS·해상도·density·fontScale·�
 
 전용 AVD에 `scripts/generate-history-fixtures.py`로 생성한 `YeobaekHistory` 폴더를 `/sdcard/Download/` 아래에 복사합니다. 기본 자료는 100개 작품 폴더와 합성 압축 만화 1,000권, 동일한 SAF 경로를 담은 복원용 이력입니다. 각 파일의 해시와 백업을 대조합니다. 기준 APK에도 같은 측정 지점이 있어야 합니다.
 
+같은 기본 자료로 `--suite e2e --test-class FolderProgressJourneyTest`를 실행하면 열 번째 권만 읽은 뒤 홈의 10%와 프로세스 재시작 후 복원을 검사합니다. 기준·후보 비교에는 두 APK에 같은 검사 앱을 사용하고 `--method browseRestoredLibrary`를 지정합니다. 이 검사는 이력을 복원한 뒤 폴더 진입부터 첫 작품 행을 자동화 도구가 찾을 때까지의 시간, 스크롤 구간의 `gfxinfo`, 종료 시점의 메모리를 기록합니다. 앱 내부 트레이스와 구분하며 기본 진입 표본은 예비 실행을 제외한 30회입니다.
+
 ```text
 python scripts/verify-device.py --serial emulator-5582 --expected-avd yeobaek-release-040 --suite history-macro --variant benchmark --apk <앱-APK> --test-apk <같은-검사-APK>
 ```
