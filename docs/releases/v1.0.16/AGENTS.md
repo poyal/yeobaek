@@ -95,4 +95,6 @@ Android 11 다크와 Android 16 라이트에서 x86_64 debug로 목록과 마지
 
 ## 게시 확인
 
-배포 전 후보 검증을 마쳤습니다. 초안과 공개 파일 재다운로드 확인은 게시 후 기본 브랜치의 이 문서에 기록합니다.
+[v1.0.16 태그](https://github.com/poyal/yeobaek/tree/v1.0.16)는 `d7b9dbf15e7127c628e1152e746f8a35bd8c9ae5`입니다. APK를 빌드한 뒤 태그까지의 변경은 작은 화면을 위한 검사 코드와 문서입니다. 앱과 앱 빌드 소스가 같은 것을 확인했습니다.
+
+2026년 12월 20일 00시 41분(KST)에 [v1.0.16](https://github.com/poyal/yeobaek/releases/tag/v1.0.16)을 공개했습니다. 초안과 공개 후 각각 [APK](https://github.com/poyal/yeobaek/releases/download/v1.0.16/yeobaek-1.0.16.apk)와 [체크섬](https://github.com/poyal/yeobaek/releases/download/v1.0.16/yeobaek-1.0.16.sha256) 두 개의 파일명·업로드 상태·크기·SHA-256 digest를 확인하고 다시 내려받아 위 로컬 파일과 바이트 단위로 비교했습니다. 두 단계 모두 일치했습니다. 로그인 없이 조회한 최신 릴리즈 API에서도 정식 버전으로 확인했습니다. 공개 후 앱 내 다운로드부터 Android 설치 화면까지의 전 과정은 이번에 실행하지 않았습니다.
