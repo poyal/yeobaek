@@ -1,10 +1,12 @@
 package com.poyal.yeobaek.e2e
 
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Base64
 import com.poyal.yeobaek.testing.JourneyDevice
 import org.junit.Assert.*
@@ -36,6 +38,40 @@ class AnimationJourneyTest {
     private fun playing(format: String) {
         for (color in listOf(Color.BLUE, Color.RED, Color.BLUE)) {
             j.await("Missing $format frame $color", 8_000) { center() == color }
+        }
+    }
+
+    @Test fun folderImagesAnimateAfterZoomAndNavigation(): Unit = j.step("animated-folder") {
+        j.reset()
+        val folder = "Anim" + SystemClock.elapsedRealtime()
+        val resolver = j.instrumentation.context.contentResolver
+        val files = mutableListOf<Uri>()
+        try {
+            for ((name, bytes) in listOf("1.gif" to gif, "2.webp" to webp)) {
+                val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, ContentValues().apply {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/$folder/")
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "image/" + name.substringAfterLast('.'))
+                }))
+                files.add(uri)
+                checkNotNull(resolver.openOutputStream(uri)).use { it.write(Base64.decode(bytes, Base64.DEFAULT)) }
+            }
+            j.connect(folder)
+            j.open("1.gif", "image")
+            playing("folder GIF")
+            j.movePage("image", 2)
+            playing("folder WebP")
+            j.body("image").pinchOpen(.55f)
+            j.await("Pinch did not enlarge WebP") {
+                j.body("image").contentDescription.substringAfterLast("· ").removeSuffix("%").toInt() > 100
+            }
+            playing("zoomed WebP")
+            j.movePage("image", 1)
+            playing("return to folder GIF")
+            j.close("image")
+        } finally {
+            files.forEach { resolver.delete(it, null, null) }
+            j.shell("rmdir /sdcard/Download/$folder")
         }
     }
 
