@@ -83,7 +83,7 @@ class ImageSource private constructor(val version: String, initial: List<ImagePa
     internal val archiveFile: File?, private val imageFile: (suspend (ImagePage) -> File)?) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val files = ConcurrentHashMap<String, Deferred<File>>()
-    private val measured = ConcurrentHashMap<String, Deferred<Pair<Int, Int>>>()
+    private val measured = ConcurrentHashMap<String, Deferred<ImagePage>>()
     private val extraction = Mutex()
     private val _pages = MutableStateFlow(initial)
     val pages = _pages.asStateFlow()
@@ -134,16 +134,20 @@ class ImageSource private constructor(val version: String, initial: List<ImagePa
         val page = pages.value[index]
         if (page.measured) return page
         val task = measured.computeIfAbsent(page.key) {
-            scope.async { engine.size(file(page)) }
+            scope.async { engine.measure(file(page), page) }
         }
         try {
-            val size = task.await()
+            val result = task.await()
             _pages.update { values ->
                 if (values[index].measured) values
-                else values.toMutableList().also { it[index] = page.copy(width = size.first, height = size.second, measured = true) }
+                else values.toMutableList().also { it[index] = result }
             }
             return pages.value[index]
         } catch (e: Exception) { if (task.isCompleted) measured.remove(page.key, task); throw e }
+    }
+    internal suspend fun animate(index: Int, display: (Bitmap) -> Unit) = withContext(Dispatchers.IO) {
+        val page = measure(index)
+        if (page.animationCandidate) engine.animate(file(page), display)
     }
     suspend fun render(index: Int, pw: Int, ph: Int, x: Int, y: Int, w: Int, h: Int): Bitmap = withContext(Dispatchers.IO) {
         val page = measure(index)

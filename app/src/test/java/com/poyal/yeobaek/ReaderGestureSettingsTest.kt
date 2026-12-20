@@ -7,6 +7,22 @@ import org.junit.Test
 import kotlinx.serialization.json.Json
 
 class ReaderGestureSettingsTest {
+    @Test fun animationAutoplayDefaultsOnAndRestoresScopedOverrides() {
+        val settings = ReaderSettings(folders = mapOf("a" to "folder"), overrides = mapOf(
+            "common:IMAGE" to mapOf("autoplay" to "false"),
+            "folder:folder:IMAGE" to mapOf("autoplay" to "true"),
+            "book:a:IMAGE" to mapOf("autoplay" to "false")))
+        fun enabled(value: ReaderSettings) = ReaderSettingValues.image(ImagePreferences(), value.fields("IMAGE", "a")).autoplay
+        assertTrue(enabled(ReaderSettings()))
+        val backup = ReadingBackup(library = LibrarySnapshot(), settings = settings, theme = AppTheme.LIGHT)
+        val restored = Json.decodeFromString<ReadingBackup>(Json.encodeToString(backup)).settings
+        assertFalse(enabled(restored))
+        val folder = restored.resetScope("book:a:IMAGE")
+        assertTrue(enabled(folder))
+        assertFalse(enabled(folder.resetScope("folder:folder:IMAGE")))
+        assertEquals("false", ReaderSettingValues.image(ImagePreferences(autoplay = false))["autoplay"])
+    }
+
     @Test fun oldSettingsUseSafeDefaultsAndEachFormatRoundTrips() {
         val old = Json.decodeFromString<ReaderSettings>("{}")
         assertFalse(ReaderSettingValues.pdf(PdfPreferences(), old.fields("PDF", null)).doubleTapZoom)

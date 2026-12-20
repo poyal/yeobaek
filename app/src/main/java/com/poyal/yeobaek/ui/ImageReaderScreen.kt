@@ -179,6 +179,9 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
                 Small("가로로 긴 이미지는 다른 페이지와 짝지어 표시하지 않습니다.")
             }
         }
+        Rule()
+        LabeledSwitch("GIF·WebP 자동 재생", prefs.autoplay, "image_autoplay",
+            "끄면 움직이는 이미지의 첫 장면만 표시합니다.") { vm.changeSetting("IMAGE", "autoplay", it) }
     }
     SettingsSection("화면 맞춤과 간격", Icons.Outlined.FitScreen) {
         ChoiceGroup(ImageFit.entries, prefs.fit, label = { if (it == ImageFit.WIDTH) "너비에 맞춤" else "전체 이미지" }, tag = { "image_fit_$it" }) {

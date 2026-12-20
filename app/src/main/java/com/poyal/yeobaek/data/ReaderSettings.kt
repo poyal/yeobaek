@@ -91,6 +91,7 @@ object ReaderSettingValues {
     fun txt(p: TxtPreferences) = mapOf("font" to p.font.name, "size" to "${p.size}", "line" to "${p.line}", "margin" to "${p.margin}", "paper" to p.paper.name, "menuVisibility" to p.menuVisibility.name)
     fun pdf(p: PdfPreferences) = mapOf("doubleTapZoom" to "${p.doubleTapZoom}", "pinchZoom" to "${p.pinchZoom}", "fit" to p.fit.name, "spacing" to "${p.spacing}", "inverted" to "${p.inverted}", "canvas" to p.canvas.name, "menuVisibility" to p.menuVisibility.name)
     fun image(p: ImagePreferences) = mapOf("doubleTapZoom" to "${p.doubleTapZoom}", "pinchZoom" to "${p.pinchZoom}",
+        "autoplay" to "${p.autoplay}",
         "tapToTurn" to "${p.tapToTurn}", "swipeToTurn" to "${p.swipeToTurn}", "menuVisibility" to p.menuVisibility.name, "mode" to p.mode.name, "direction" to p.direction.name, "spread" to p.spread.name,
         "coverAlone" to "${p.coverAlone}", "verticalFit" to p.verticalFit.name, "pagedFit" to p.pagedFit.name,
         "spacing" to "${p.spacing}", "inverted" to "${p.inverted}", "canvas" to p.canvas.name, "splitWide" to "${p.splitWide}",
@@ -105,6 +106,7 @@ object ReaderSettingValues {
     fun pdf(p: PdfPreferences, f: Map<String, String>) = p.copy(doubleTapZoom = f.bool("doubleTapZoom", p.doubleTapZoom), pinchZoom = f.bool("pinchZoom", p.pinchZoom), fit = f.enum("fit", p.fit), spacing = f.number("spacing", p.spacing, 0f, 24f),
         inverted = f.bool("inverted", p.inverted), canvas = f.enum("canvas", p.canvas), menuVisibility = f.enum("menuVisibility", p.menuVisibility))
     fun image(p: ImagePreferences, f: Map<String, String>) = p.copy(doubleTapZoom = f.bool("doubleTapZoom", p.doubleTapZoom),
+        autoplay = f.bool("autoplay", p.autoplay),
         pinchZoom = f.bool("pinchZoom", p.pinchZoom), tapToTurn = f.bool("tapToTurn", p.tapToTurn), swipeToTurn = f.bool("swipeToTurn", p.swipeToTurn), menuVisibility = f.enum("menuVisibility", p.menuVisibility), mode = f.enum("mode", p.mode), direction = f.enum("direction", p.direction),
         spread = f.enum("spread", p.spread), coverAlone = f.bool("coverAlone", p.coverAlone), verticalFit = f.enum("verticalFit", p.verticalFit),
         pagedFit = f.enum("pagedFit", p.pagedFit), spacing = f.number("spacing", p.spacing, 0f, 24f), inverted = f.bool("inverted", p.inverted),

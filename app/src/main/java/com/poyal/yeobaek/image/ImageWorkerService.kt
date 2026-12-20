@@ -16,6 +16,7 @@ import kotlin.math.*
 internal object ImageProtocol {
     const val OPEN = 1; const val LIST = 2; const val EXTRACT = 3
     const val META = 4; const val TILE = 5; const val STOP = 6
+    const val PLAY = 7; const val NEXT_FRAME = 8; const val END_PLAYBACK = 9
     const val MAX_ENTRY = 256L * 1024 * 1024
     const val MAX_ENTRIES = 20_000
 }
@@ -30,6 +31,7 @@ class ImageWorkerService : Service() {
     private var listed = 0
     private var declaredBytes = 0L
     private val decoders = LinkedHashMap<String, Decoder>(4, .75f, true)
+    private val animations = linkedMapOf<Int, AnimationDecoder>()
     override fun onCreate() { super.onCreate(); worker.start(); handler = Handler(worker.looper) { handle(it); true } }
     override fun onBind(intent: Intent): IBinder = Messenger(Handler(Looper.getMainLooper()) { message ->
         // This handler remains responsive even if a damaged native stream blocks the worker.
@@ -134,6 +136,19 @@ class ImageWorkerService : Service() {
                         result.putLong("bytes", written)
                     }
                 }
+                ImageProtocol.PLAY -> {
+                    val fd = requireNotNull(input.getParcelable<ParcelFileDescriptor>("file"))
+                    val token = input.getInt("playback")
+                    while (animations.size >= AnimationDecoder.MAX_VISIBLE) {
+                        animations.remove(animations.keys.first())?.close()
+                    }
+                    AnimationDecoder.open(fd)?.let { animation ->
+                        animations[token] = animation
+                        animation.start(result)
+                    }
+                }
+                ImageProtocol.NEXT_FRAME -> animations.getValue(input.getInt("playback")).draw(result)
+                ImageProtocol.END_PLAYBACK -> animations.remove(input.getInt("playback"))?.close()
                 ImageProtocol.META, ImageProtocol.TILE -> {
                     val key = requireNotNull(input.getString("key"))
                     val fd = requireNotNull(input.getParcelable<ParcelFileDescriptor>("file"))
@@ -144,6 +159,7 @@ class ImageWorkerService : Service() {
                         }
                     } catch (e: Exception) { fd.close(); throw e }
                     result.putInt("width", decoder.width); result.putInt("height", decoder.height)
+                    result.putBoolean("animationCandidate", decoder.animationCandidate)
                     if (message.what == ImageProtocol.TILE) {
                         val bitmap = decoder.tile(input)
                         try {
@@ -178,6 +194,7 @@ class ImageWorkerService : Service() {
         private var fallback: Bitmap? = null
         val width: Int
         val height: Int
+        val animationCandidate: Boolean
         init {
             Os.lseek(fd.fileDescriptor, 0, OsConstants.SEEK_SET)
             BitmapFactory.decodeFileDescriptor(fd.fileDescriptor, null, bounds)
@@ -196,9 +213,11 @@ class ImageWorkerService : Service() {
             })
             width = if (orientation in 5..8) bounds.outHeight else bounds.outWidth
             height = if (orientation in 5..8) bounds.outWidth else bounds.outHeight
+            animationCandidate = AnimationDecoder.candidate(fd, bounds.outMimeType, width, height)
             Os.lseek(fd.fileDescriptor, 0, OsConstants.SEEK_SET)
             @Suppress("DEPRECATION")
-            val decodedRegion = runCatching { BitmapRegionDecoder.newInstance(fd.fileDescriptor, false) }.getOrNull()
+            val decodedRegion = if (animationCandidate) null else
+                runCatching { BitmapRegionDecoder.newInstance(fd.fileDescriptor, false) }.getOrNull()
             region = decodedRegion
             if (region == null) {
                 var sample = 1

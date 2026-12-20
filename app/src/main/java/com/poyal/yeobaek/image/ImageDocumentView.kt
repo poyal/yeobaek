@@ -95,6 +95,9 @@ class ImageDocumentView(context: Context) : View(context) {
     private var lastFlingY = 0
     private var edgeFlingStoppedAt = -1L
     private val cache = ImageTileCache()
+    private val playback = mutableMapOf<Int, Job>()
+    private val frames = mutableMapOf<Int, Bitmap>()
+    private val stillPages = mutableSetOf<Int>()
     private var queue = linkedSetOf<ImageRaster>()
     private var rendering = false
     private var renderJob: Job? = null
@@ -257,7 +260,8 @@ class ImageDocumentView(context: Context) : View(context) {
         val current = locator()
         val position = if (value.splitWide && !preferences.splitWide && current.page == focus && segment >= 0)
             current.copy(segment = segment) else current
-        val relayout = preferences.copy(inverted = value.inverted, canvas = value.canvas, doubleTapZoom = value.doubleTapZoom, pinchZoom = value.pinchZoom, tapToTurn = value.tapToTurn, swipeToTurn = value.swipeToTurn, menuVisibility = value.menuVisibility) != value
+        val relayout = preferences.copy(autoplay = value.autoplay, inverted = value.inverted, canvas = value.canvas, doubleTapZoom = value.doubleTapZoom, pinchZoom = value.pinchZoom, tapToTurn = value.tapToTurn, swipeToTurn = value.swipeToTurn, menuVisibility = value.menuVisibility) != value
+        if (!value.autoplay) stopPlayback()
         preferences = value; backgroundColor = background
         if (relayout) { pending = position; layoutPages(); restore(); changed() }
         invalidate()
@@ -430,7 +434,7 @@ class ImageDocumentView(context: Context) : View(context) {
         }
     }
     fun resetZoom() { scroller.forceFinished(true); scaleTo(1f, width / 2f, topPad + contentHeight / 2f) }
-    fun retry() { failures.clear(); reportedFailure = null; invalidate() }
+    fun retry() { failures.clear(); stillPages.clear(); reportedFailure = null; invalidate() }
     fun skipFailure(page: Int) {
         if (reportedFailure != page || page >= pages.lastIndex) return
         reportedFailure = null
@@ -468,6 +472,52 @@ class ImageDocumentView(context: Context) : View(context) {
         if (overflow > 0) pan = ((r.left + point.second * r.width() - x) / overflow).coerceIn(0f, 1f)
         changed(reportImmediately = pinchResolution == null)
     }
+    private fun updatePlayback(doc: ImageSource, wanted: Set<Int>) {
+        val entries = playback.iterator()
+        while (entries.hasNext()) {
+            val (page, job) = entries.next()
+            if (page !in wanted) {
+                job.cancel()
+                frames.remove(page)
+                entries.remove()
+            }
+        }
+        for (page in wanted) {
+            if (page in playback) continue
+            playback[page] = scope.launch {
+                // Avoid opening an animation while a page just passes through the viewport.
+                delay(120)
+                try {
+                    doc.animate(page) { bitmap ->
+                        frames[page] = bitmap
+                        postInvalidateOnAnimation()
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { frames.remove(page) }
+                if (page !in frames) {
+                    stillPages.add(page)
+                    invalidate()
+                }
+            }
+        }
+    }
+
+    private fun stopPlayback() {
+        playback.values.forEach { it.cancel() }
+        playback.clear()
+        frames.clear()
+    }
+
+    override fun onVisibilityAggregated(isVisible: Boolean) {
+        super.onVisibilityAggregated(isVisible)
+        if (isVisible) invalidate() else stopPlayback()
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (hasWindowFocus) invalidate() else stopPlayback()
+    }
+
     override fun onDraw(canvas: Canvas) {
         canvas.drawColor(backgroundColor)
         val doc = source ?: return
@@ -487,6 +537,8 @@ class ImageDocumentView(context: Context) : View(context) {
         val vertical = preferences.mode == ImageMode.VERTICAL && pinchResolution == null
         val speed = if (!vertical) 0f else if (!scroller.isFinished) scroller.currVelocity else dragSpeed
         val fast = vertical && speed >= height
+        val autoplay = preferences.autoplay && !fast && isShown && hasWindowFocus() && windowVisibility == VISIBLE
+        val playing = mutableSetOf<Int>()
         paint.color = Color.WHITE
         paint.colorFilter = if (preferences.inverted) inversion else null
 
@@ -518,7 +570,15 @@ class ImageDocumentView(context: Context) : View(context) {
             val save = canvas.save()
             canvas.clipRect(viewport)
             if (canPaint) canvas.drawRect(viewport, paint)
-            val hasPixels = canPaint && cache.draw(canvas, page, full, viewport, exact, paint)
+            val frame = if (canPaint && autoplay && pages[page].animationCandidate && page !in stillPages &&
+                page !in failures && (page in playing || playing.size < AnimationDecoder.MAX_VISIBLE)) {
+                playing.add(page)
+                frames[page]
+            } else null
+            val hasPixels = if (frame != null) {
+                canvas.drawBitmap(frame, null, full, paint)
+                true
+            } else canPaint && cache.draw(canvas, page, full, viewport, exact, paint)
             canvas.restoreToCount(save)
             painted = painted || hasPixels
             if (page in failures) {
@@ -539,6 +599,7 @@ class ImageDocumentView(context: Context) : View(context) {
             if (pinchResolution == null) needed.addAll(exact)
         }
 
+        if (playing.isNotEmpty() || playback.isNotEmpty()) updatePlayback(doc, playing)
         if (painted && !ready && pending == null && locator().page.let { pages[it].measured && !needsAutoCrop(it) }) {
             ready = true
             onReady()
@@ -826,7 +887,7 @@ class ImageDocumentView(context: Context) : View(context) {
         }
         return super.performAccessibilityAction(action, arguments)
     }
-    fun dispose() { if (!disposed) { touchGuard.clear(); disposed = true; removeCallbacks(dragPaused); removeCallbacks(waitingTimer); scope.cancel(); cache.evictAll(); scroller.forceFinished(true) } }
+    fun dispose() { if (!disposed) { touchGuard.clear(); disposed = true; removeCallbacks(dragPaused); removeCallbacks(waitingTimer); stopPlayback(); scope.cancel(); cache.evictAll(); scroller.forceFinished(true) } }
     override fun onDetachedFromWindow() { super.onDetachedFromWindow(); dispose() }
 
     private companion object {

@@ -20,12 +20,13 @@ data class ImagePreferences(
     val splitWide: Boolean = false, val cropMode: CropMode = CropMode.OFF, val crop: CropRect = CropRect(),
     val pageCrops: Map<String, CropRect> = emptyMap(),
     val doubleTapZoom: Boolean = false, val pinchZoom: Boolean = true, val tapToTurn: Boolean = true,
-    val swipeToTurn: Boolean = true,
+    val swipeToTurn: Boolean = true, val autoplay: Boolean = true,
     val menuVisibility: MenuVisibility = MenuVisibility.TAP,
     val spacing: Float = 0f, val inverted: Boolean = false, val canvas: ImageCanvas = ImageCanvas.AUTO,
 ) { val fit get() = if (mode == ImageMode.VERTICAL) verticalFit else pagedFit }
 data class ImagePage(val key: String, val name: String, val path: String, val size: Long = -1,
-    val width: Int = 1000, val height: Int = 1414, val measured: Boolean = false) {
+    val width: Int = 1000, val height: Int = 1414, val measured: Boolean = false,
+    val animationCandidate: Boolean = false) {
     val wide get() = measured && width > height
 }
 data class ImageLocator(val page: Int = 0, val key: String = "", val x: Float = 0f, val y: Float = 0f,

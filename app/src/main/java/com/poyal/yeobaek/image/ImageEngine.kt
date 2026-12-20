@@ -84,7 +84,48 @@ class ImageEngine(private val context: Context) {
             request(ImageProtocol.EXTRACT, Bundle().apply { putInt("index", index); putParcelable("output", fd) }, 180_000)
         }
     }
-    suspend fun size(file: File): Pair<Int, Int> = withFile(file, ImageProtocol.META).let { it.getInt("width") to it.getInt("height") }
+    internal suspend fun measure(file: File, page: ImagePage): ImagePage {
+        val info = withFile(file, ImageProtocol.META)
+        return page.copy(width = info.getInt("width"), height = info.getInt("height"), measured = true,
+            animationCandidate = info.getBoolean("animationCandidate"))
+    }
+
+    @Suppress("DEPRECATION")
+    internal suspend fun animate(file: File, display: (Bitmap) -> Unit) {
+        val token = serial.incrementAndGet()
+        val session = Bundle().apply { putInt("playback", token) }
+        try {
+            var result = withFile(file, ImageProtocol.PLAY, Bundle(session))
+            val memory = result.getParcelable<SharedMemory>("pixels") ?: return
+            memory.use {
+                val width = result.getInt("width")
+                val height = result.getInt("height")
+                require(width in 1..4096 && height in 1..4096 && width * height * 4 == memory.size)
+                val buffer = memory.mapReadOnly()
+                try {
+                    // Only write to the back buffer. Await the UI swap before requesting another frame.
+                    val frames = Array(2) { Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888) }
+                    var back = 0
+                    while (true) {
+                        val started = SystemClock.uptimeMillis()
+                        val frame = frames[back]
+                        buffer.rewind()
+                        frame.copyPixelsFromBuffer(buffer)
+                        withContext(Dispatchers.Main.immediate) { display(frame) }
+                        val next = result.getLong("nextAt")
+                        if (next <= 0L) break
+                        back = 1 - back
+                        delay(maxOf(started + 33, next) - SystemClock.uptimeMillis())
+                        result = request(ImageProtocol.NEXT_FRAME, session)
+                    }
+                } finally { SharedMemory.unmap(buffer) }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                if (!closed) runCatching { request(ImageProtocol.END_PLAYBACK, session) }
+            }
+        }
+    }
     private suspend fun withFile(file: File, command: Int, input: Bundle = Bundle()): Bundle =
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
             input.putParcelable("file", fd); input.putString("key", file.name)
