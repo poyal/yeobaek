@@ -3,22 +3,27 @@ package com.poyal.yeobaek.data
 import kotlin.math.roundToInt
 
 /** Source keys are stable across grants. Parent keys are only a hint for skipping unopened folders. */
-internal class FolderReading private constructor(
-    val parents: Set<String>,
+@ConsistentCopyVisibility
+internal data class FolderReading private constructor(
+    val byParent: Map<String, Map<String, ReadingStatus>>,
     val started: Map<String, ReadingStatus>,
 ) {
+    val parents get() = byParent.keys
+
     companion object {
-        val Empty = FolderReading(emptySet(), emptyMap())
+        val Empty = FolderReading(emptyMap(), emptyMap())
 
         fun from(books: List<Book>, progress: Map<String, ReadingProgress>, parents: Map<String, String>): FolderReading {
-            val candidates = hashSetOf<String>()
+            val candidates = hashMapOf<String, MutableMap<String, ReadingStatus>>()
             val started = hashMapOf<String, ReadingStatus>()
             for (book in books) {
                 if (book.format == "IMAGE_SINGLE") continue
                 val position = progress[book.id] ?: continue
                 if (position.status != ReadingStatus.COMPLETED && (position.fraction ?: 0.0) <= 0.0) continue
                 started[book.sourceKey] = position.status
-                parents[book.id]?.let { candidates.add(it) }
+                parents[book.id]?.let { parent ->
+                    candidates.getOrPut(parent) { hashMapOf() }[book.sourceKey] = position.status
+                }
             }
             return FolderReading(candidates, started)
         }

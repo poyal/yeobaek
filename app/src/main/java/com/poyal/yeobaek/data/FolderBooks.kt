@@ -6,14 +6,16 @@ import kotlinx.coroutines.sync.withPermit
 
 /** Derived metadata only. A full folder listing never outlives the caller here. */
 internal class FolderBooks(private val folders: FolderSource) {
+    val progress = FolderProgress(folders::key, ::percent)
     private val slots = Semaphore(2)
     private val indexes = LinkedHashMap<String, FolderBookIndex>(16, .75f, true)
     private val images = LinkedHashMap<String, Boolean>(16, .75f, true)
     private var members = 0
     @Volatile private var generation = 0L
 
-    @Synchronized fun clear() {
+    @Synchronized fun clear(keepProgress: Boolean = false) {
         generation++
+        progress.clear(keepProgress)
         indexes.clear()
         images.clear()
         members = 0
@@ -42,6 +44,7 @@ internal class FolderBooks(private val folders: FolderSource) {
         imageHint(folder.uri, entries.any { !it.directory && it.image }, request)
         val index = if (entries.none { it.directory }) FolderBookIndex.from(entries, folders::key) { false } else null
         store(folder.uri, index, request)
+        progress.invalidate(folder.uri)
     }
 
     fun containsImages(folder: DocumentEntry, check: () -> Unit): Boolean {
@@ -62,11 +65,10 @@ internal class FolderBooks(private val folders: FolderSource) {
         return index
     }
 
-    suspend fun percent(folder: DocumentEntry, reading: FolderReading): Int? = slots.withPermit {
+    private suspend fun percent(folder: DocumentEntry, reading: FolderReading): Int? = slots.withPermit {
         withContext(Dispatchers.IO) {
             val cached = synchronized(this@FolderBooks) { indexes[folder.uri] }
             val index = cached ?: run {
-                if (folders.key(folder.uri) !in reading.parents) return@withContext null
                 val request = generation
                 val entries = folders.children(folder.uri, folder.id) { ensureActive() }
                 build(folder, entries, request) { ensureActive() }
@@ -78,7 +80,9 @@ internal class FolderBooks(private val folders: FolderSource) {
     suspend fun position(folder: DocumentEntry, entries: List<DocumentEntry>, source: String): FolderBookPosition? =
         slots.withPermit {
             withContext(Dispatchers.IO) {
-                build(folder, entries, generation) { ensureActive() }.position(source)
+                val index = build(folder, entries, generation) { ensureActive() }
+                progress.invalidate(folder.uri)
+                index.position(source)
             }
         }
 }

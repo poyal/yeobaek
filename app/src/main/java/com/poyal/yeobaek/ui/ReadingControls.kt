@@ -245,6 +245,8 @@ import kotlin.math.min
     val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::inspectBackup) }
     SettingsSection("독서 기록 백업", Icons.Outlined.SaveAlt, Modifier.testTag("backup_settings")) {
         Small("읽던 위치 · 책갈피 · 설정\n책 원본과 진단 로그는 포함하지 않습니다.")
+        val drive by vm.drive.options.collectAsStateWithLifecycle()
+        if (drive.enabled) Small("Google Drive의 책과 독서 기록, 연결 설정은 백업에서 제외합니다.")
         PaperButton("백업 파일 저장", "backup_export", Modifier.fillMaxWidth(), enabled = !busy, onClick = { export.launch("여백-독서기록-${java.time.LocalDate.now()}.json") })
         PaperButton("백업 가져오기", "backup_import", Modifier.fillMaxWidth(), outlined = true, enabled = !busy, onClick = { restore.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) })
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())

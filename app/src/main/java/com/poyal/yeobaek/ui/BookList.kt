@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import com.poyal.yeobaek.BuildConfig
+import com.poyal.yeobaek.drive.PREFIX
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -111,7 +112,8 @@ internal fun fileMetadata(entry: DocumentEntry): String {
                     "recent_expand_${series.title}", onClick = toggle)
             }
         }) {
-        entry?.let { FolderFileThumbnail(vm, it) } ?: Icon(when (book.format) {
+        if (book.uri.startsWith(PREFIX)) Icon(Icons.Outlined.Cloud, "Google Drive", Modifier.size(28.dp), tint = LocalPaper.current.accent)
+        else entry?.let { FolderFileThumbnail(vm, it) } ?: Icon(when (book.format) {
             "IMAGE_FOLDER" -> Icons.Outlined.Folder; "IMAGE_ARCHIVE" -> Icons.Outlined.FolderZip
             "IMAGE_SINGLE" -> Icons.Outlined.Image; else -> Icons.Outlined.Description
         }, null, Modifier.size(28.dp), tint = LocalPaper.current.accent)

@@ -41,6 +41,7 @@ class FolderThumbnails(private val context: Context) {
     private fun key(entry: DocumentEntry) = MessageDigest.getInstance("SHA-256").digest("${entry.uri}:${entry.size}:${entry.modified}".toByteArray())
         .joinToString("") { "%02x".format(it) }
     suspend fun load(entry: DocumentEntry): Bitmap? {
+        if (entry.uri.startsWith(com.poyal.yeobaek.drive.PREFIX)) return null
         val requested = generation
         return slots.withPermit { withContext(Dispatchers.IO) {
             if (requested != generation) return@withContext null
@@ -62,6 +63,7 @@ class FolderThumbnails(private val context: Context) {
         } }
     }
     suspend fun save(entry: DocumentEntry, bitmap: Bitmap, requested: Long) = withContext(Dispatchers.IO) {
+        if (entry.uri.startsWith(com.poyal.yeobaek.drive.PREFIX)) return@withContext
         writeCover(entry, bitmap, requested)
     }
 

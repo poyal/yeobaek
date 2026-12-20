@@ -2,6 +2,8 @@ package com.poyal.yeobaek.data
 
 import android.content.Context
 import android.net.Uri
+import com.poyal.yeobaek.drive.PREFIX
+import com.poyal.yeobaek.drive.isDriveActivation
 import android.util.AtomicFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -29,6 +31,33 @@ import java.io.File
 @Serializable data class ReadingBackup(val version: Int = 2, val createdAt: Long = System.currentTimeMillis(),
     val library: LibrarySnapshot, val settings: ReaderSettings, val theme: AppTheme)
 data class BackupPreview(val backup: ReadingBackup, val conflicts: Int)
+
+internal class PersonalSettingsSelected : Exception()
+
+/** Filter every table and settings key. A hidden Drive book can still have positions and bookmarks. */
+internal fun ReadingBackup.deviceOnly(): ReadingBackup {
+    val ids = library.books.filter { it.uri.startsWith(PREFIX) || it.sourceKey.startsWith("drive:") }
+        .mapTo(hashSetOf()) { it.id }
+    if (ids.isEmpty() && settings.overrides.keys.none { it.startsWith("folder:drive:") } &&
+        settings.folders.values.none { it.startsWith("drive:") }) return this
+    return copy(library = library.copy(
+        books = library.books.filterNot { it.id in ids },
+        positions = library.positions.filterNot { it.bookId in ids },
+        bookmarks = library.bookmarks.filterNot { it.bookId in ids },
+        pdfPositions = library.pdfPositions.filterNot { it.bookId in ids },
+        pdfBookmarks = library.pdfBookmarks.filterNot { it.bookId in ids },
+        imagePositions = library.imagePositions.filterNot { it.bookId in ids },
+        imageBookmarks = library.imageBookmarks.filterNot { it.bookId in ids },
+        epubPositions = library.epubPositions.filterNot { it.bookId in ids },
+        epubBookmarks = library.epubBookmarks.filterNot { it.bookId in ids },
+    ), settings = settings.copy(
+        folders = settings.folders.filterNot { it.key in ids || it.value.startsWith("drive:") },
+        overrides = settings.overrides.filterKeys { key ->
+            !key.startsWith("folder:drive:") && !(key.startsWith("book:") && key.substringAfter(':').substringBefore(':') in ids)
+        },
+        crops = settings.crops.filterKeys { it.substringBefore(':') !in ids && !it.contains(PREFIX) },
+    ))
+}
 
 /** Keep the local identity for future per-book settings, but exclude forgotten books from exports. */
 internal fun ReadingBackup.withoutForgottenBooks(): ReadingBackup {
@@ -67,7 +96,7 @@ class ReadingBackups(private val context: Context, private val dao: LibraryDao,
             "common:PDF" to ReaderSettingValues.pdf(prefs.pdf.first()), "common:IMAGE" to ReaderSettingValues.image(prefs.image.first()))
         val merged = globals.mapValues { (key, values) -> values + extra.overrides[key].orEmpty() } + extra.overrides.filterKeys { it !in globals }
         val value = ReadingBackup(library = dao.snapshot(), settings = extra.copy(overrides = merged), theme = prefs.app.first().theme)
-            .withoutForgottenBooks()
+            .deviceOnly().withoutForgottenBooks()
         val bytes = json.encodeToString(value).toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_BYTES) { "백업이 32MiB를 초과합니다." }
         (context.contentResolver.openOutputStream(uri, "wt") ?: error("백업 파일을 열지 못했습니다.")).use { it.write(bytes) }
@@ -76,6 +105,7 @@ class ReadingBackups(private val context: Context, private val dao: LibraryDao,
         val bytes = (context.contentResolver.openInputStream(uri) ?: error("백업 파일을 열지 못했습니다.")).use { input ->
             readBounded(input)
         }
+        if (isDriveActivation(bytes)) throw PersonalSettingsSelected()
         val backup = decode(bytes)
         val existing = dao.snapshot()
         val ids = existing.books.map { it.id }.toSet(); val sources = existing.books.map { it.sourceKey }.toSet()
@@ -152,7 +182,7 @@ fun validateBackup(value: ReadingBackup) {
     require(data.books.size <= 100_000 && data.positionCount + data.bookmarkCount <= 300_000)
     val ids = data.books.map { it.id }.toSet()
     require(ids.size == data.books.size && data.books.map { it.sourceKey }.distinct().size == data.books.size)
-    require(data.books.all { it.id.isNotBlank() && !it.id.contains(':') && it.uri.startsWith("content://") && it.length >= 0 &&
+    require(data.books.all { it.id.isNotBlank() && !it.id.contains(':') && it.uri.startsWith("content://") && !it.sourceKey.startsWith("drive:") && it.length >= 0 &&
         it.format in setOf("TXT", "PDF", "IMAGE_FOLDER", "IMAGE_ARCHIVE", "IMAGE_SINGLE", "EPUB") })
     if (value.version == 1) require(data.epubPositions.isEmpty() && data.epubBookmarks.isEmpty() && data.books.none { it.format == "EPUB" })
     val epubIds = data.books.filter { it.format == "EPUB" }.map { it.id }.toSet()

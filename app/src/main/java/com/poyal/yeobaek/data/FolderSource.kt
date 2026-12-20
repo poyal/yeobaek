@@ -5,6 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
+import com.poyal.yeobaek.drive.*
+import java.io.File
 import java.io.FileNotFoundException
 import java.text.Collator
 import java.util.Locale
@@ -22,7 +24,57 @@ data class DocumentEntry(val id: String, val uri: String, val name: String, val 
 private val imageTypes = setOf("image/jpeg", "image/png", "image/webp", "image/bmp", "image/gif")
 private fun isImageDocument(name: String, mime: String) = com.poyal.yeobaek.image.ImageFormats.image(name) || mime in imageTypes
 
-class FolderSource(private val resolver: ContentResolver) {
+private interface DocumentSource {
+    fun info(uri: String): DocumentEntry
+    fun children(tree: String, parentId: String, checkActive: () -> Unit): List<DocumentEntry>
+    fun hasImages(folder: DocumentEntry, checkActive: () -> Unit): Boolean
+    fun parentPath(uri: String, knownPath: List<DocumentEntry>, checkActive: () -> Unit): List<DocumentEntry>
+    fun key(uri: String): String
+    suspend fun localFile(entry: DocumentEntry): File? = null
+}
+
+private class DriveDocuments(private val drive: DriveLibrary) : DocumentSource {
+    override fun info(uri: String) = drive.current().resolve(uri).entry
+    override fun children(tree: String, parentId: String, checkActive: () -> Unit): List<DocumentEntry> {
+        if (tree.substringAfterLast('/') != parentId) invalidFolder()
+        return drive.current().children(tree, checkActive)
+    }
+    override fun hasImages(folder: DocumentEntry, checkActive: () -> Unit) =
+        drive.current().hasImages(folder.uri, checkActive)
+    override fun parentPath(uri: String, knownPath: List<DocumentEntry>, checkActive: () -> Unit) =
+        drive.current().resolve(uri, checkActive).path.dropLast(1)
+    override fun key(uri: String) = driveKey(uri)
+    override suspend fun localFile(entry: DocumentEntry) = drive.file(entry)
+}
+
+class FolderSource internal constructor(resolver: ContentResolver, drive: DriveLibrary?) {
+    constructor(resolver: ContentResolver) : this(resolver, null)
+    private val device = SafDocuments(resolver)
+    private val remote = drive?.let(::DriveDocuments)
+    private fun source(uri: String): DocumentSource =
+        if (uri.startsWith(PREFIX)) remote ?: invalidFolder() else device
+    fun root(tree: String) = if (tree.startsWith(PREFIX)) info(tree) else device.root(tree)
+    fun info(uri: String) = source(uri).info(uri)
+    fun key(uri: String) = source(uri).key(uri)
+    fun checkFolder(uri: Uri, checkActive: () -> Unit) = device.checkFolder(uri, checkActive)
+    fun list(tree: String, parentId: String, checkActive: () -> Unit = {}) =
+        sortEntries(children(tree, parentId, checkActive), FolderSort.NAME)
+    internal fun children(tree: String, parentId: String, checkActive: () -> Unit) =
+        source(tree).children(tree, parentId, checkActive)
+    internal fun hasImages(folder: DocumentEntry, checkActive: () -> Unit) =
+        source(folder.uri).hasImages(folder, checkActive)
+    fun parentPath(uri: String, knownPath: List<DocumentEntry>, checkActive: () -> Unit = {}) =
+        source(uri).parentPath(uri, knownPath, checkActive)
+    fun recordedParent(bookUri: String, parentKey: String): DocumentEntry? =
+        if (bookUri.startsWith(PREFIX)) parentPath(bookUri, emptyList()).lastOrNull()?.takeIf { key(it.uri) == parentKey }
+        else device.recordedParent(bookUri, parentKey)
+    fun persistRead(uri: Uri) = device.persistRead(uri)
+    fun releaseUnused(home: String, books: List<String>) = device.releaseUnused(home, books.filterNot { it.startsWith(PREFIX) })
+    suspend fun localFile(entry: DocumentEntry) = source(entry.uri).localFile(entry)
+    fun open(uri: String) = device.open(uri)
+}
+
+private class SafDocuments(private val resolver: ContentResolver) : DocumentSource {
     private val projection = arrayOf(
         DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
         DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
@@ -30,7 +82,7 @@ class FolderSource(private val resolver: ContentResolver) {
         val uri = Uri.parse(tree)
         return info(DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri)).toString())
     }
-    fun info(uri: String): DocumentEntry {
+    override fun info(uri: String): DocumentEntry {
         val parsed = Uri.parse(uri)
         require(parsed.scheme == "content") { "콘텐츠 파일만 열 수 있습니다." }
         if (runCatching { DocumentsContract.getDocumentId(parsed) }.isFailure) {
@@ -55,7 +107,7 @@ class FolderSource(private val resolver: ContentResolver) {
             else naturalCompare(a.name, b.name, collator)
         }
     }
-    internal fun children(tree: String, parentId: String, checkActive: () -> Unit): List<DocumentEntry> {
+    override fun children(tree: String, parentId: String, checkActive: () -> Unit): List<DocumentEntry> {
         val treeUri = Uri.parse(tree)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
         return resolver.query(children, projection, null, null, null)?.use { c ->
@@ -74,7 +126,7 @@ class FolderSource(private val resolver: ContentResolver) {
         } ?: throw FileNotFoundException("폴더 목록을 읽지 못했습니다.")
     }
     /** An image volume can have thousands of pages. Avoid sorting or allocating a page list. */
-    internal fun hasImages(folder: DocumentEntry, checkActive: () -> Unit): Boolean {
+    override fun hasImages(folder: DocumentEntry, checkActive: () -> Unit): Boolean {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(folder.uri.toUri(), folder.id)
         val columns = arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
         return resolver.query(children, columns, null, null, null)?.use { cursor ->
@@ -93,7 +145,7 @@ class FolderSource(private val resolver: ContentResolver) {
         return entry
     }
     /** Resolve from the document itself so recent/resumed books do not use an unrelated UI folder. */
-    fun parentPath(uri: String, knownPath: List<DocumentEntry>, checkActive: () -> Unit = {}): List<DocumentEntry> {
+    override fun parentPath(uri: String, knownPath: List<DocumentEntry>, checkActive: () -> Unit): List<DocumentEntry> {
         val document = Uri.parse(uri)
         if (DocumentsContract.isTreeUri(document)) {
             val id = DocumentsContract.getDocumentId(document)
@@ -147,7 +199,7 @@ class FolderSource(private val resolver: ContentResolver) {
         if (!DocumentsContract.isTreeUri(tree) || !parentKey.startsWith(prefix)) return null
         return info(DocumentsContract.buildDocumentUriUsingTree(tree, parentKey.removePrefix(prefix)).toString())
     }
-    fun key(uri: String): String = Uri.parse(uri).let { parsed ->
+    override fun key(uri: String): String = Uri.parse(uri).let { parsed ->
         runCatching { "${parsed.authority}:${DocumentsContract.getDocumentId(parsed)}" }.getOrElse { "content:$uri" }
     }
 }

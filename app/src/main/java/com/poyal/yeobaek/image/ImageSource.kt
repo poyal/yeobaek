@@ -80,7 +80,7 @@ class ImageStore(cache: File) {
 /** Metadata is lazy; listing a folder never decodes all its images. */
 class ImageSource private constructor(val version: String, initial: List<ImagePage>,
     private val engine: ImageEngine, private val store: ImageStore,
-    private val archiveFile: File?, private val openImage: ((ImagePage) -> InputStream)?) {
+    internal val archiveFile: File?, private val imageFile: (suspend (ImagePage) -> File)?) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val files = ConcurrentHashMap<String, Deferred<File>>()
     private val measured = ConcurrentHashMap<String, Deferred<Pair<Int, Int>>>()
@@ -95,7 +95,7 @@ class ImageSource private constructor(val version: String, initial: List<ImagePa
                 scope.async {
                     extraction.withLock {
                         val file = if (archiveFile == null) {
-                            store.copy({ requireNotNull(openImage)(page) }, ImageProtocol.MAX_ENTRY)
+                            requireNotNull(imageFile)(page)
                         } else {
                             val target = store.target("$version:${page.key}")
                             if (target.isFile && (page.size <= 0 || target.length() == page.size)) target
@@ -162,15 +162,23 @@ class ImageSource private constructor(val version: String, initial: List<ImagePa
         archiveFile?.let { store.unpin(it); store.trim() }
     }
     companion object {
-        suspend fun folder(context: Context, store: ImageStore, entries: List<DocumentEntry>, folders: FolderSource): ImageSource {
+        suspend fun folder(context: Context, store: ImageStore, entries: List<DocumentEntry>, folders: FolderSource,
+                           load: (suspend (DocumentEntry) -> File)? = null): ImageSource {
             val images = entries.filter { !it.directory && it.image }
             if (images.isEmpty()) throw ImageFailure("이 폴더에는 읽을 수 있는 이미지가 없습니다.")
             if (images.size > ImageProtocol.MAX_ENTRIES) throw ImageFailure("이미지 폴더는 20,000장까지 읽을 수 있습니다.")
             val version = ImageStore.digest(images.joinToString("\n") { "${it.uri}\t${it.name}\t${it.size}\t${it.modified}" }.toByteArray())
-            return ImageSource(version, images.map { ImagePage(it.uri, it.name, it.name, it.size ?: -1) }, ImageEngine(context), store, null) { page -> folders.open(page.key) }
+            val byUri = if (load != null) images.associateBy { it.uri } else emptyMap()
+            return ImageSource(version, images.map { ImagePage(it.uri, it.name, it.name, it.size ?: -1) }, ImageEngine(context), store, null) { page ->
+                if (load != null) load(byUri.getValue(page.key))
+                else store.copy({ folders.open(page.key) }, ImageProtocol.MAX_ENTRY)
+            }
         }
         suspend fun archive(context: Context, store: ImageStore, open: () -> InputStream, cachedVersion: String? = null, progress: (String) -> Unit = {}): ImageSource {
             val file = store.copy(open, progress = progress, cachedVersion = cachedVersion)
+            return archiveFile(context, store, file, progress)
+        }
+        internal suspend fun archiveFile(context: Context, store: ImageStore, file: File, progress: (String) -> Unit): ImageSource {
             store.pin(file); val engine = ImageEngine(context)
             try {
                 val pages = engine.archive(file, progress)

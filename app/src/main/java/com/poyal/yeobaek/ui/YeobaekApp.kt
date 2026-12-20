@@ -9,7 +9,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,13 +36,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import com.poyal.yeobaek.*
 import com.poyal.yeobaek.data.*
+import com.poyal.yeobaek.drive.PREFIX
 import com.poyal.yeobaek.txt.TextStore
 import com.poyal.yeobaek.pdf.*
 import com.poyal.yeobaek.image.*
@@ -61,6 +59,7 @@ import java.util.Locale
     val image by vm.image.collectAsStateWithLifecycle()
     val pdf by vm.pdf.collectAsStateWithLifecycle()
     val books by vm.books.collectAsStateWithLifecycle()
+    val drive by vm.drive.options.collectAsStateWithLifecycle()
     val progress = if (!state.hasReader || state.resume != null)
         vm.libraryProgress.collectAsStateWithLifecycle().value else emptyMap()
     val appColors = LocalPaper.current
@@ -131,7 +130,7 @@ import java.util.Locale
                             "about" -> AboutScreen(vm.updates, { vm.screen("settings") }, Modifier.weight(1f))
                             "updates" -> UpdatesScreen(vm.updates, { vm.screen("settings") }, Modifier.weight(1f))
                             "recent" -> RecentScreen(vm, progress, Modifier.weight(1f))
-                            else -> LibraryScreen(vm, state, app, books.firstOrNull(), progress, chooseFolder, Modifier.weight(1f))
+                            else -> LibraryScreen(vm, state, app, books.firstOrNull { it.uri.startsWith(PREFIX) == drive.selected }, progress, chooseFolder, Modifier.weight(1f))
                         }
                     }
                     Rule()
@@ -163,7 +162,8 @@ import java.util.Locale
             confirmButton = { PaperButton("이어서 읽기", "resume_accept", onClick = { vm.chooseResume(true) }) },
             dismissButton = { PaperButton("폴더 보기", "resume_decline", outlined = true, onClick = { vm.chooseResume(false) }) }, containerColor = appColors.raised)
     }
-    state.preparing?.takeUnless { state.readingEnd?.opening == true }?.let { phase ->
+    val driveDialog = DriveDialogs(vm, state.preparing != null)
+    state.preparing?.takeUnless { driveDialog || state.readingEnd?.opening == true }?.let { phase ->
         AlertDialog(shape = RoundedCornerShape(8.dp), modifier = Modifier.semantics { testTagsAsResourceId = true }, onDismissRequest = vm::cancelOpen, title = { Text(phase) }, text = { Column(verticalArrangement = Arrangement.spacedBy(16.dp)) { LinearProgressIndicator(Modifier.fillMaxWidth()); Small("원본 파일은 그대로 두고 읽을 준비를 하고 있어요.") } },
             confirmButton = { PaperButton("취소", "prepare_cancel", outlined = true, onClick = vm::cancelOpen) })
     }
@@ -242,11 +242,24 @@ import java.util.Locale
     val p = LocalPaper.current
     val settings by vm.settings.collectAsStateWithLifecycle()
     val knownBooks by vm.books.collectAsStateWithLifecycle()
+    val drive by vm.drive.options.collectAsStateWithLifecycle()
     val reading by vm.folderReading.collectAsStateWithLifecycle()
     var query by rememberSaveable(state.path.lastOrNull()?.uri) { mutableStateOf("") }
-    val entries = remember(state.entries, query, settings.sort) { sortEntries(state.entries.filter { it.name.contains(query, ignoreCase = true) }, settings.sort) }
+    val ordered = remember(state.entries, settings.sort) { sortEntries(state.entries, settings.sort) }
+    val entries = remember(ordered, query) { if (query.isEmpty()) ordered else ordered.filter { it.name.contains(query, ignoreCase = true) } }
     val booksBySource = remember(knownBooks) { knownBooks.associateBy { it.sourceKey } }
     val libraryList = key(state.path.lastOrNull()?.uri) { rememberLazyListState() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    if (!state.folderBusy && state.folderError == null && state.preparing == null) {
+        LaunchedEffect(lifecycle, state.folderRevision, ordered, reading) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                // Sample the restored viewport once. Scrolling never cancels a folder count.
+                withFrameNanos { }
+                val first = libraryList.layoutInfo.visibleItemsInfo.firstNotNullOfOrNull { it.key as? String }
+                vm.folderBooks.progress.load(ordered, reading, first)
+            }
+        }
+    }
     LazyColumn(modifier.fillMaxWidth().testTag("library_list"), state = libraryList, contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         item {
             Small("나의 읽는 자리")
@@ -256,7 +269,11 @@ import java.util.Locale
             }
             Spacer(Modifier.height(24.dp))
         }
-        if (app.tree.isEmpty() && state.path.isEmpty()) item {
+        if (drive.root != null) item {
+            ChoiceGroup(listOf(false, true), drive.selected, { if (it) "Google Drive" else "내 기기" },
+                { if (it) "storage_drive" else "storage_device" }, Modifier.padding(bottom = 16.dp), vm::switchStorage)
+        }
+        if (!drive.selected && app.tree.isEmpty() && state.path.isEmpty()) item {
             EmptyState("읽을 이야기가 있는\n폴더를 골라 주세요.", "파일은 기기에 그대로 두고 읽습니다.\n다음 실행에도 이 폴더에서 시작해요.") {
                 PaperButton("시작 폴더 선택", "connect_folder", Modifier.fillMaxWidth(), onClick = chooseFolder)
             }
@@ -276,7 +293,7 @@ import java.util.Locale
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (state.path.size > 1) Tool(Icons.Outlined.ArrowUpward, "상위 폴더", "folder_up", onClick = vm::up) else Icon(Icons.Outlined.FolderOpen, null, Modifier.size(18.dp), tint = p.accent)
-                    Text(state.path.joinToString(" / ") { it.name }.ifEmpty { app.label }, Modifier.weight(1f).padding(start = 8.dp), color = p.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(state.path.joinToString(" / ") { it.name }.ifEmpty { if (drive.selected) drive.root?.name.orEmpty() else app.label }, Modifier.weight(1f).padding(start = 8.dp), color = p.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Tool(Icons.Outlined.Refresh, "새로고침", "folder_refresh", onClick = vm::refresh)
                 }
                 Rule()
@@ -297,7 +314,11 @@ import java.util.Locale
                     searchTag = "folder_search", searchDescription = "현재 폴더에서 찾기", modifier = Modifier.padding(bottom = 12.dp))
                 if (state.folderBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            if (state.folderError != null) item { EmptyState("폴더를 다시 연결해 주세요.", state.folderError) { PaperButton("폴더 다시 연결", "reconnect_folder", onClick = chooseFolder) } }
+            if (state.folderError != null) item {
+                if (drive.selected) EmptyState("Drive 폴더를 불러오지 못했습니다.", state.folderError) {
+                    PaperButton("연결 설정", "drive_reconnect", onClick = { vm.screen("general_settings") })
+                } else EmptyState("폴더를 다시 연결해 주세요.", state.folderError) { PaperButton("폴더 다시 연결", "reconnect_folder", onClick = chooseFolder) }
+            }
             else {
                 val folders = entries.filter { it.directory }
                 items(folders, key = { it.uri }) { entry ->
@@ -309,10 +330,8 @@ import java.util.Locale
                                 lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             val source = remember(entry.uri) { vm.entryKey(entry.uri) }
                             val book = booksBySource[source]?.takeIf { it.format == "IMAGE_FOLDER" }
-                            if (source in reading.parents && !state.folderBusy && state.preparing == null) {
-                                key(state.folderRevision, reading) {
-                                    FolderStatus(vm.folderBooks, entry, reading, libraryList)
-                                }
+                            if (source in reading.parents) {
+                                FolderStatus(vm.folderBooks.progress, entry)
                             } else if (book != null && source in reading.started) {
                                 ReadingProgressCircle(progress[book.id] ?: ReadingProgress.Unknown, Modifier.testTag("status_${entry.name}"))
                             }
@@ -336,22 +355,8 @@ import java.util.Locale
     }
 }
 
-@Composable private fun FolderStatus(books: FolderBooks, entry: DocumentEntry, reading: FolderReading, list: LazyListState) {
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var percent by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(lifecycle, entry.uri, list) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            snapshotFlow {
-                !list.isScrollInProgress && list.layoutInfo.visibleItemsInfo.any { it.key == entry.uri }
-            }.collectLatest { visible ->
-                if (visible && percent == null) {
-                    percent = try { books.percent(entry, reading) }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { null }
-                }
-            }
-        }
-    }
+@Composable private fun FolderStatus(progress: FolderProgress, entry: DocumentEntry) {
+    val percent by progress.percent(entry.uri).collectAsStateWithLifecycle()
     percent?.let { FolderProgressCircle(it, Modifier.testTag("status_${entry.name}")) }
 }
 
@@ -390,6 +395,7 @@ import java.util.Locale
                 tag = { "theme_$it" }) { vm.action { vm.prefs.setTheme(it) } }
         }
         BackupSettings(vm)
+        DriveSettings(vm)
         StorageSettings(vm, app, chooseFolder)
     }
 }
