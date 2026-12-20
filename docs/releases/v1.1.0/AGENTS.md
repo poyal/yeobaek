@@ -103,4 +103,6 @@ Android 11 검사 기기와 이번 빌드가 종료된 뒤 Android 16에서 720�
 
 ## 게시 확인
 
-18시 12분에 기기 검사를 마쳤습니다. 검증한 APK와 체크섬만 게시 대상으로 지정했습니다. 초안 및 공개 다운로드 검증은 게시 후 기록합니다.
+18시 12분에 기기 검사를 마쳤습니다. [태그 커밋](https://github.com/poyal/yeobaek/commit/9b5d2027cd4c1e7006bb287a62fe41bde5f43a76)과 APK에 기록된 커밋 사이의 변경은 기기 검사 코드와 문서뿐입니다.
+
+2026년 12월 20일 18시 14분(KST)에 [v1.1.0](https://github.com/poyal/yeobaek/releases/tag/v1.1.0)을 최신 정식 릴리즈로 공개했습니다. 초안과 공개 이후에 [APK](https://github.com/poyal/yeobaek/releases/download/v1.1.0/yeobaek-1.1.0.apk)와 [체크섬](https://github.com/poyal/yeobaek/releases/download/v1.1.0/yeobaek-1.1.0.sha256) 두 파일의 이름·크기·업로드 상태·GitHub SHA-256 digest를 확인했습니다. 두 단계에서 각각 내려받아 로컬 보관본과 바이트 단위로 일치하는지 검사했습니다. 공개 후에는 로그인 없이 최신 릴리즈 API와 두 공개 다운로드 주소를 확인했습니다. 앱 내 다운로드부터 Android 설치 화면까지의 전 과정은 이번에 실행하지 않았습니다.
