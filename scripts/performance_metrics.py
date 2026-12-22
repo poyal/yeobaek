@@ -40,6 +40,15 @@ def required_metrics(suite, api, method=None):
     return {metric for values in cases.values() for metric in values}
 
 
+def benchmark_outputs(suite, api, method=None):
+    """Only measureRepeated produces files in Android/media. UI timers use app files."""
+    if suite == 'profile':
+        return True, False
+    metrics = required_metrics(suite, api, method)
+    ui = {key for key in metrics if key.startswith('ui/')}
+    return bool(metrics - ui), bool(ui)
+
+
 def distribution(values, minimum=30):
     if not values or any(not math.isfinite(value) for value in values):
         raise ValueError('Missing or non-finite measurements')

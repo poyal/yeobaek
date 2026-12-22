@@ -3,7 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from performance_metrics import distribution, frame_distribution, regression
+from performance_metrics import benchmark_outputs, distribution, frame_distribution, regression
 
 spec = importlib.util.spec_from_file_location('compare_performance', Path(__file__).with_name('compare-performance.py'))
 compare = importlib.util.module_from_spec(spec)
@@ -11,6 +11,16 @@ spec.loader.exec_module(compare)
 
 
 class PerformanceMetricsTest(unittest.TestCase):
+    def test_benchmark_evidence_depends_on_measurement_type(self):
+        for name in ('listThousandFiles', 'imageSeekAndTextLayout', 'seekAndSearchThreeFormats'):
+            self.assertEqual((False, True), benchmark_outputs('formats-macro', 36, name))
+        for name in (None, 'cachedOpenFourFormats'):
+            self.assertEqual((True, True), benchmark_outputs('formats-macro', 36, name))
+        self.assertEqual((True, False), benchmark_outputs('formats-macro', 36, 'scrollImages'))
+        self.assertEqual((True, False), benchmark_outputs('history-macro', 36))
+        self.assertEqual((True, False), benchmark_outputs('macro', 30))
+        self.assertEqual((True, False), benchmark_outputs('profile', 36))
+
     def test_one_bad_frame_cannot_hide_behind_percentiles(self):
         rows = [[-1] * 100 for _ in range(10)]
         rows[6][-1] = 125

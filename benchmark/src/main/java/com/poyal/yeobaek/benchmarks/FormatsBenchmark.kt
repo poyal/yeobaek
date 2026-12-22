@@ -4,14 +4,11 @@ package com.poyal.yeobaek.benchmarks
 import android.os.SystemClock
 import androidx.benchmark.macro.*
 import androidx.benchmark.macro.junit4.MacrobenchmarkRule
-import androidx.test.uiautomator.By
-import androidx.test.uiautomator.Direction
 import com.poyal.yeobaek.testing.JourneyDevice
 import org.json.JSONObject
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
-import java.util.regex.Pattern
 
 /** Optimized/profileable app, real SAF and input, identical workload for baseline/candidate. */
 class FormatsBenchmark {
@@ -121,13 +118,12 @@ class FormatsBenchmark {
     @Test fun listThousandFiles() {
         prepareUiLatencyWorkload("Yeobaek")
         repeat(samples) {
-            j.find("folder_천개 폴더")
+            // Locate and stabilize the folder before timing. JourneyDevice.click/find
+            // intentionally sleep while checking bounds, which would inflate latency.
+            val folder = j.find("folder_천개 폴더")
             observe("list_1000_files") {
-                j.click("folder_천개 폴더")
-                j.await("Thousand-file folder did not load") {
-                    j.device.hasObject(By.res(Pattern.compile("file_책 \\d+\\.txt")))
-                }
-                j.find("file_책 0000.txt", direction = Direction.UP)
+                folder.click()
+                check(j.node("file_책 0000.txt").visibleBounds.height() > 60) { "First row not visible" }
             }
             j.click("folder_up")
         }

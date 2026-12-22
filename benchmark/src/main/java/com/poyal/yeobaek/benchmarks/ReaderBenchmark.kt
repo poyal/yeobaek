@@ -70,13 +70,20 @@ class ReaderBenchmark {
         device.findObject(By.res("reader_back"))?.click()
         check(device.wait(Until.hasObject(By.res("nav_folder")), 15000))
         device.findObject(By.res("nav_folder")).click()
+        device.waitForIdle()
+        // Multi-root builds show the home screen here. Earlier builds open the tree directly.
+        val startFolder = device.findObject(By.res("root_Yeobaek"))
+        startFolder?.click()
         if (device.hasObject(By.res("connect_folder"))) connect()
         // Returning from a book preserves this folder's scroll position. Its header
         // can be offscreen after opening a fixture below the fold.
         JourneyDevice(pkg).find("folder_refresh", direction = Direction.UP)
-        device.findObject(By.res("folder_up"))?.let {
-            it.click()
-            check(device.wait(Until.gone(By.res("folder_up")), 15000))
+        // On a freshly selected start folder, Up would leave the tree for Home.
+        if (startFolder == null) {
+            device.findObject(By.res("folder_up"))?.let {
+                it.click()
+                check(device.wait(Until.hasObject(By.res("folder_성능")), 15000))
+            }
         }
         find("folder_성능").click()
         // Older baseline apps also retain an offset when entering a child folder.

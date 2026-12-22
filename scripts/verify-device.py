@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Runs destructive test setup ONLY on a dedicated yeobaek emulator; keeps raw evidence."""
 import argparse, datetime, hashlib, json, os, pathlib, re, shlex, subprocess, sys, time
+from performance_metrics import benchmark_outputs
 from verification import (descriptor_types, expected_tests, instrumentation_result, owned_processes, require_test_device,
                           scale_evidence, sha256_file, stability_evidence)
 
@@ -270,10 +271,13 @@ if not (native or macro):
         command('wait-for-device')
     command('pull', '/sdcard/Android/data/com.poyal.yeobaek.e2e/files', str(out/'device'))
 if macro:
-    command('pull', '/sdcard/Android/media/com.poyal.yeobaek.benchmarks', str(out/'benchmark'))
-    # History uses trace metrics only. Android 11 restricts access to Android/data.
-    if args.suite in ('macro', 'formats-macro'):
+    needs_trace, needs_latency = benchmark_outputs(args.suite, manifest['api'], args.method)
+    if needs_trace:
+        command('pull', '/sdcard/Android/media/com.poyal.yeobaek.benchmarks', str(out/'benchmark'))
+    if needs_latency:
         command('pull', '/sdcard/Android/data/com.poyal.yeobaek.benchmarks/files/journeys', str(out/'journeys'))
+        if success and not any(p.stat().st_size for p in (out/'journeys').rglob('latency.ndjson')):
+            raise ValueError('Missing UI latency samples')
 if success and args.suite == 'stability':
     summary['stability'] = stability_evidence(out / 'device', expected_names, args.argument)
 if success and args.suite == 'library-scale':
