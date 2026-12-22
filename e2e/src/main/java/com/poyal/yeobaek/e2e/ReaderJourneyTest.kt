@@ -155,7 +155,10 @@ class ReaderJourneyTest {
         // DropdownMenu uses a separate popup root, so its test tags are not exported to UIAutomator.
         text("독서 기록 관리").click(); device.waitForIdle(); capture("25-delete-confirm"); click("sheet_close")
         click("nav_settings"); capture("26-app-settings")
-        click("settings_general"); scrollTo("disconnect", "general_settings_options"); capture("27-storage"); click("disconnect"); capture("28-disconnect-confirm"); click("disconnect_cancel"); click("page_back")
+        click("settings_general"); scrollTo("settings_folder", "general_settings_options"); capture("27-storage")
+        click("settings_folder"); click("manage_Yeobaek_more"); click("disconnect")
+        capture("28-disconnect-confirm"); click("file_cancel")
+        node("root_open"); device.pressBack(); node("add_start_folder"); device.pressBack(); click("page_back")
         click("nav_folder"); capture("29-library-continue")
         device.executeShellCommand("am force-stop $pkg"); launch(); node("folder_refresh")
         Assert.assertFalse("명시적으로 나왔을 때는 확인하지 않아야 합니다", device.hasObject(By.res("resume_accept")))

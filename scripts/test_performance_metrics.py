@@ -3,7 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from performance_metrics import distribution, regression
+from performance_metrics import distribution, frame_distribution, regression
 
 spec = importlib.util.spec_from_file_location('compare_performance', Path(__file__).with_name('compare-performance.py'))
 compare = importlib.util.module_from_spec(spec)
@@ -11,6 +11,22 @@ spec.loader.exec_module(compare)
 
 
 class PerformanceMetricsTest(unittest.TestCase):
+    def test_one_bad_frame_cannot_hide_behind_percentiles(self):
+        rows = [[-1] * 100 for _ in range(10)]
+        rows[6][-1] = 125
+        result = frame_distribution(rows, deadline=True)
+        self.assertTrue(result['eligible'])
+        self.assertEqual((-1, 125, 7), (result['p99'], result['maximum'], result['worst_iteration']))
+        self.assertEqual(1, result['iterations_with_misses'])
+        self.assertEqual(1, result['over_100ms_count'])
+        self.assertEqual(.1, result['over_deadline_percent'])
+
+    def test_missing_rounds_and_cpu_duration_are_not_deadline_results(self):
+        self.assertFalse(frame_distribution([[1]] * 9 + [[]], deadline=True)['eligible'])
+        self.assertNotIn('over_deadline_count', frame_distribution([[99]] * 10, deadline=False))
+        with self.assertRaises(ValueError):
+            frame_distribution([[]], deadline=True)
+
     def test_small_sample_is_not_published_as_percentiles(self):
         row = distribution([2, 1, 3])
         self.assertFalse(row['eligible']); self.assertNotIn('p95', row)

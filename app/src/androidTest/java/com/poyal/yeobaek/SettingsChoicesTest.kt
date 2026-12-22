@@ -43,7 +43,16 @@ class SettingsChoicesTest {
                 val before = geometry()
                 val rows = before.groupBy { it.first.y }
                 assertEquals("No orphaned final choice", 1, rows.values.map { it.size }.distinct().size)
-                assertEquals("Every choice has equal width", 1, before.map { it.second.width }.distinct().size)
+                // Equal weights split whole pixels. At 420 dpi, 240dp minus an 8dp gap
+                // leaves 609px, so two choices must occupy 304px and 305px.
+                val gap = with(ui.density) { 8.dp.roundToPx() }
+                for (row in rows.values) {
+                    val usable = with(ui.density) { available.dp.roundToPx() } - gap * (row.size - 1)
+                    val widths = row.map { it.second.width }
+                    assertEquals("Choices must fill the row", usable, widths.sum())
+                    assertEquals("Equal weights may only distribute indivisible pixels",
+                        if (usable % row.size == 0) 0 else 1, widths.max() - widths.min())
+                }
                 for (i in options.indices) {
                     ui.runOnIdle { selected = i }
                     ui.onNodeWithTag("choice_$i").assertIsSelected()

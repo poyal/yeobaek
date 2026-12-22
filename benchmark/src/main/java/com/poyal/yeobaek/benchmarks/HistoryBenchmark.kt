@@ -27,7 +27,7 @@ class HistoryBenchmark {
         j.pickerFolder("YeobaekHistory")
         checkNotNull(j.device.wait(Until.findObject(By.text("history.json")), 10_000)).click()
         j.click("backup_restore_confirm")
-        j.await("History import failed") { j.node("backup_status").text.contains("복원했습니다") }
+        j.awaitBackupStatus("복원했습니다")
         j.click("page_back")
         j.click("nav_recent")
         j.node(first, 120_000)

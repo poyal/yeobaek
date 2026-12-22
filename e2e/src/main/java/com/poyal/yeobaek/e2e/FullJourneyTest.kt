@@ -40,11 +40,14 @@ class FullJourneyTest {
     @Test fun S01_treeGrantIsReleasedAfterItsLastReference() = j.step("S01-tree-permission") {
         fun hasReadGrant() = j.shell("dumpsys activity permissions").split("UriPermission{").any { grant ->
             grant.lineSequence().first().contains("YeobaekQA") &&
-                grant.contains("targetPkg=${j.pkg}\n") && grant.contains("persisted=0x1")
+                grant.contains("targetPkg=${j.pkg}\n") &&
+                Regex("persisted=0x([0-9a-fA-F]+)").find(grant)?.groupValues?.get(1)?.toInt(16)?.and(1) == 1
         }
         fun disconnect() {
             j.click("nav_settings"); j.click("settings_general")
-            j.find("disconnect", "general_settings_options").click(); j.click("disconnect_confirm")
+            j.find("settings_folder", "general_settings_options").click()
+            j.click("manage_YeobaekQA_more"); j.click("disconnect"); j.click("disconnect_confirm")
+            j.node("add_start_folder"); j.device.pressBack()
             j.click("page_back"); j.click("nav_folder"); j.node("connect_folder")
         }
         j.connect()
@@ -91,7 +94,7 @@ class FullJourneyTest {
         assertTrue("New folder must expose its first file", j.node("file_책 0000.txt").visibleBounds.height() > 60)
         j.click("folder_up")
         j.await("Parent folder listing did not replace the child listing") {
-            !j.exists("file_책 0000.txt") && !j.exists("folder_up") && j.exists("folder_refresh")
+            !j.exists("file_책 0000.txt") && j.exists("folder_천개 폴더") && j.exists("folder_refresh")
         }
         j.text("Yeobaek")
         j.node("folder_search")

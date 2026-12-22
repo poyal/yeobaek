@@ -26,6 +26,7 @@ class StabilityJourneyTest {
         val repetitions = j.args.getString("repetitions")?.toInt() ?: 100
         require(duration > 0 && repetitions > 0)
         val pid = j.shell("pidof ${j.pkg}")
+        assertTrue("App PID missing", pid.isNotBlank())
         memory(kind, "start"); j.shell("dumpsys gfxinfo ${j.pkg} reset")
         val start = SystemClock.elapsedRealtime()
         var turns = 0; var nextSample = 60_000L
@@ -47,6 +48,7 @@ class StabilityJourneyTest {
             File(out, "$kind-reopen.ndjson").appendText(JSONObject().put("iteration", index + 1)
                 .put("open_and_gesture_ms", SystemClock.elapsedRealtime() - opened).toString() + "\n")
             j.close(kind)
+            assertEquals("Process replacement on reopen ${index + 1}", pid, j.shell("pidof ${j.pkg}"))
             if (index % 25 == 24) memory(kind, "reopen-${index + 1}")
         }
         File(out, "$kind-result.json").writeText(JSONObject().put("duration_ms", duration)

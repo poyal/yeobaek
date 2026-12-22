@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """Runs destructive test setup ONLY on a dedicated yeobaek emulator; keeps raw evidence."""
 import argparse, datetime, hashlib, json, os, pathlib, re, shlex, subprocess, sys, time
-from verification import expected_tests, instrumentation_result, owned_processes, require_test_device, sha256_file
+from verification import (descriptor_types, expected_tests, instrumentation_result, owned_processes, require_test_device,
+                          scale_evidence, sha256_file, stability_evidence)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 os.chdir(ROOT)
 p = argparse.ArgumentParser()
 p.add_argument('--serial', required=True)
-p.add_argument('--suite', choices=['engine', 'native', 'e2e', 'epub', 'recovery', 'restore', 'about', 'journeys', 'backup-settings', 'external', 'stability', 'load', 'soak', 'repeat', 'macro', 'formats-macro', 'history-macro', 'profile'], required=True)
+journeys = {'e2e':'ReaderJourneyTest', 'epub':'EpubJourneyTest', 'recovery':'RecoveryJourneyTest',
+            'restore':'RestoreJourneyTest', 'about':'AboutJourneyTest', 'journeys':'FullJourneyTest',
+            'backup-settings':'BackupSettingsJourneyTest', 'external':'ExternalOpenTest',
+            'stability':'StabilityJourneyTest', 'library':'LibraryJourneyTest', 'completion':'CompletionJourneyTest',
+            'library-scale':'LibraryScaleTest', 'image-coverage':'ImageCoverageJourneyTest'}
+p.add_argument('--suite', choices=[*journeys, 'engine', 'native', 'load', 'soak', 'repeat', 'macro', 'formats-macro', 'history-macro', 'profile'], required=True)
 p.add_argument('--theme', choices=['LIGHT', 'DARK'], default='LIGHT')
 p.add_argument('--variant', choices=['debug', 'benchmark', 'release', 'profile'], default='debug')
-p.add_argument('--method')
+p.add_argument('--method', help='Test name, or comma-separated methods of one journey class')
 p.add_argument('--test-class', help='Class name within the selected test module; checked against source')
 p.add_argument('--expected-avd')
+p.add_argument('--fixtures', type=pathlib.Path, default=ROOT / '.tools/fixtures')
 p.add_argument('--argument', action='append', default=[], metavar='NAME=VALUE')
 p.add_argument('--output-parent', type=pathlib.Path, default=ROOT / '.tools/verification')
 p.add_argument('--apk', type=pathlib.Path)
@@ -21,6 +28,17 @@ p.add_argument('--timeout', type=int, default=14400)
 args = p.parse_args()
 native = args.suite in ('engine', 'native')
 macro = args.suite in ('macro', 'formats-macro', 'history-macro', 'profile')
+if args.method:
+    methods = args.method.split(',')
+    if (any(not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) for name in methods)
+            or len(set(methods)) != len(methods)):
+        p.error('Invalid or duplicate test name')
+    if (macro or native) and len(methods) > 1:
+        p.error('Multiple methods require a journey suite')
+    if native and not args.test_class:
+        p.error('A native method requires --test-class')
+if args.test_class and not re.fullmatch(r'[A-Za-z][A-Za-z0-9]*', args.test_class):
+    p.error('Invalid test class')
 required_variant = {'engine':'debug', 'native':'debug', 'macro':'benchmark', 'formats-macro':'benchmark', 'history-macro':'benchmark', 'profile':'profile'}.get(args.suite)
 if required_variant and args.variant != required_variant:
     p.error(f'{args.suite}에는 --variant {required_variant}가 필요합니다.')
@@ -31,7 +49,9 @@ def command(*parts, **kwargs):
     return subprocess.run([adb, '-s', args.serial, *parts], check=True, **kwargs)
 def output(*parts):
     return command(*parts, capture_output=True, text=True).stdout.strip()
-avd = output('emu', 'avd', 'name').splitlines()[0]
+avd = output('shell', 'getprop', 'ro.boot.qemu.avd_name') or output('shell', 'getprop', 'ro.kernel.qemu.avd_name')
+if not avd:
+    avd = next(iter(output('emu', 'avd', 'name').splitlines()), '')
 require_test_device(args.serial, avd, args.expected_avd)
 stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
 out = args.output_parent / f'{stamp}-{args.serial}-{args.suite}-{args.theme}'
@@ -60,9 +80,13 @@ manifest['source_diff_sha256'] = hashlib.sha256(subprocess.check_output(['git', 
 manifest['untracked_source_sha256'] = {name: sha256_file(ROOT / name)
     for name in subprocess.check_output(['git', 'ls-files', '--others', '--exclude-standard'], text=True).splitlines() if (ROOT / name).is_file()}
 manifest['fixture_sha256'] = {}
-if args.suite in ('journeys', 'backup-settings', 'stability', 'formats-macro') or args.test_class in ('RecoveryFormatsJourneyTest', 'UpgradeJourneyTest'):
-    fixture_manifest = ROOT / '.tools/fixtures/YeobaekQA/manifest.json'
+if args.suite in ('journeys', 'completion', 'image-coverage', 'backup-settings', 'stability', 'formats-macro') or args.test_class in ('RecoveryFormatsJourneyTest', 'UpgradeJourneyTest', 'CompletionJourneyTest', 'ImageCoverageJourneyTest'):
+    fixture_manifest = args.fixtures / 'YeobaekQA/manifest.json'
     fixtures = json.loads(fixture_manifest.read_text(encoding='utf-8'))['fixtures']
+    if args.suite in ('completion', 'image-coverage') or args.test_class in ('CompletionJourneyTest', 'ImageCoverageJourneyTest'):
+        required = {'Finish/' + name for name in ('01.txt', '02.pdf', '03.cbz', '04.epub')}
+        if not required.issubset(row['name'] for row in fixtures):
+            p.error('Regenerate the YeobaekQA fixtures with generate-journey-fixtures.py before this suite.')
     paths = ['/sdcard/Download/YeobaekQA/' + row['name'] for row in fixtures]
     actual = dict(line.split(None, 1)[::-1] for line in output('shell', 'sha256sum ' + ' '.join(map(shlex.quote, paths))).splitlines())
     actual = {name.strip(): digest for name, digest in actual.items()}
@@ -70,8 +94,10 @@ if args.suite in ('journeys', 'backup-settings', 'stability', 'formats-macro') o
         if actual.get(path) != row['sha256']:
             raise ValueError(f'Synthetic source changed or missing: {row["name"]}')
     manifest['fixture_sha256'] = {row['name']: row['sha256'] for row in fixtures}
+needs_thousand_files = (args.test_class or journeys.get(args.suite)) == 'FullJourneyTest' and (
+    not args.method or 'S01_enteringAnotherFolderStartsAtItsBeginning' in args.method.split(','))
 if args.suite == 'history-macro':
-    directory = ROOT / '.tools/fixtures/YeobaekHistory'
+    directory = args.fixtures / 'YeobaekHistory'
     backup = directory / 'history.json'
     files = json.loads(backup.read_text(encoding='utf-8'))['library']['books']
     expected = {'history.json': sha256_file(backup)}
@@ -83,8 +109,12 @@ if args.suite == 'history-macro':
     if actual != expected:
         raise ValueError('Synthetic history library mismatch')
     manifest['fixture_sha256'] = expected
-elif macro or args.suite == 'load':
-    fixtures = json.loads((ROOT / '.tools/fixtures/fixtures.json').read_text(encoding='utf-8'))
+elif macro or args.suite == 'load' or needs_thousand_files:
+    if not (args.fixtures / 'fixtures.json').is_file():
+        p.error('Generate and push the Yeobaek fixtures, including the thousand-file folder, before this suite.')
+    fixtures = json.loads((args.fixtures / 'fixtures.json').read_text(encoding='utf-8'))
+    if needs_thousand_files and not any(row['name'].replace('\\', '/') == '천개 폴더/책 0000.txt' for row in fixtures):
+        p.error('The folder-position journey needs the thousand-file Yeobaek fixture.')
     # Include the large TXT and thousand-file list workloads as well as YeobaekQA.
     # Batch checks to stay below host/device command-line limits for Korean paths.
     for offset in range(0, len(fixtures), 100):
@@ -128,16 +158,15 @@ elif macro:
 else:
     command('install', '-r', str(test_apk))
     runner = 'com.poyal.yeobaek.e2e/androidx.test.runner.AndroidJUnitRunner'
-    klass = {'e2e':'ReaderJourneyTest', 'epub':'EpubJourneyTest', 'recovery':'RecoveryJourneyTest', 'restore':'RestoreJourneyTest', 'about':'AboutJourneyTest', 'journeys':'FullJourneyTest', 'backup-settings':'BackupSettingsJourneyTest', 'external':'ExternalOpenTest', 'stability':'StabilityJourneyTest'}.get(args.suite, 'PerformanceJourneyTest')
+    klass = args.test_class or journeys.get(args.suite, 'PerformanceJourneyTest')
     method = args.method or dict(load='largeFilesAndLongParagraph', soak='continuousReading30Minutes', repeat='repeatedOpen100Times').get(args.suite)
+    qualified = f'com.poyal.yeobaek.e2e.{klass}'
     options = ['-e', 'targetPackage', pkg, '-e', 'theme', args.theme, '-e', 'class',
-        f'com.poyal.yeobaek.e2e.{klass}' + (f'#{method}' if method else '')]
+        ','.join(f'{qualified}#{name}' for name in method.split(',')) if method else qualified]
     command('shell', 'rm', '-rf', *('/sdcard/Android/data/com.poyal.yeobaek.e2e/files/' + name
         for name in ('captures', 'performance', 'about', 'journeys', 'restore', 'reader-upgrade')))
-if args.test_class:
-    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9]*', args.test_class):
-        p.error('Invalid test class')
-    prefix = 'com.poyal.yeobaek.' + ('benchmarks.' if macro else '' if native else 'e2e.')
+if args.test_class and (native or macro):
+    prefix = 'com.poyal.yeobaek.' + ('benchmarks.' if macro else '')
     options[options.index('class') + 1] = prefix + args.test_class + (f'#{args.method}' if args.method else '')
 if macro:
     options.extend(['-e', 'theme', args.theme])
@@ -171,6 +200,11 @@ def sample_resources(elapsed):
             sample[key] = int(match[1]) if match else None
         fds = subprocess.run([adb, '-s', args.serial, 'shell', f'ls -1 /proc/{pid}/fd'], capture_output=True, text=True, encoding='utf-8')
         sample['fd_count'] = len(fds.stdout.splitlines()) if fds.returncode == 0 else None
+        # Preserve the original count and limits. A separate snapshot can race with close().
+        if name == pkg:
+            details = subprocess.run([adb, '-s', args.serial, 'shell', f'ls -l /proc/{pid}/fd'],
+                                     capture_output=True, text=True, encoding='utf-8', errors='replace')
+            sample['fd_types'] = descriptor_types(details.stdout) or None
         threads = re.search(r'^Threads:\s*(\d+)', output('shell', 'cat', f'/proc/{pid}/status'), re.M)
         sample['threads'] = int(threads[1]) if threads else None
         processes.append(sample)
@@ -223,7 +257,13 @@ finally:
 raw = (out/'instrumentation.txt').read_text(encoding='utf-8')
 summary = instrumentation_result(raw, expected_names, exit_code)
 success = summary['status'] == 'PASS'
-(out/'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+def write_summary():
+    (out/'summary.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+
+# A failed evidence pull must never leave a passing benchmark for later comparison.
+if success:
+    summary['status'] = 'INCOMPLETE'
+write_summary()
 if not (native or macro):
     if int(manifest['api']) <= 30:
         command('root')
@@ -234,5 +274,12 @@ if macro:
     # History uses trace metrics only. Android 11 restricts access to Android/data.
     if args.suite in ('macro', 'formats-macro'):
         command('pull', '/sdcard/Android/data/com.poyal.yeobaek.benchmarks/files/journeys', str(out/'journeys'))
+if success and args.suite == 'stability':
+    summary['stability'] = stability_evidence(out / 'device', expected_names, args.argument)
+if success and args.suite == 'library-scale':
+    summary['scale_ms'] = scale_evidence(out / 'device', expected_names, args.argument)
+if success:
+    summary['status'] = 'PASS'
+    write_summary()
 print(raw[-5000:], flush=True)
 sys.exit(0 if success else 1)

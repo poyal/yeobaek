@@ -1,5 +1,9 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
-from verification import instrumentation_result, owned_processes, require_test_device
+from verification import (descriptor_types, instrumentation_result, owned_processes, require_test_device,
+                          scale_evidence, stability_evidence)
 
 
 def event(name, code):
@@ -9,6 +13,50 @@ def event(name, code):
 
 class VerificationTest(unittest.TestCase):
     names = ['example.Tests#first', 'example.Tests#second']
+
+    def test_descriptor_diagnostics_keep_only_counts(self):
+        links = ['pipe:[12]', '/sdcard/Shared Book.PDF (deleted)', 'socket:[3]', '/dev/ashmem',
+                 '/memfd:cache', 'anon_inode:[eventfd]', '/dev/null', '/system/lib/file']
+        listing = 'total 0\n' + '\n'.join(f'lr-x {i} -> {target}' for i, target in enumerate(links))
+        self.assertEqual(dict(pipe=1, book=1, socket=1, shared_memory=2, anon_inode=1, device=1, other=1),
+                         descriptor_types(listing))
+
+    def test_scale_does_not_pool_sizes_or_report_single_sample_percentiles(self):
+        with TemporaryDirectory() as tmp:
+            tests = ['T#browse100', 'T#browse1000', 'T#move100']
+            path = Path(tmp) / 'scale.ndjson'
+            rows = [dict(items=100, action='move', ms=800)]
+            for items in (100, 1000):
+                for name in ['first_row'] * 30 + ['sort', 'fold', 'search', 'select']:
+                    rows.append(dict(items=items, action=name, ms=items / 10))
+            path.write_text('\n'.join(map(json.dumps, rows)))
+            result = scale_evidence(tmp, tests, [])
+            self.assertEqual(10, result['100/first_row']['p95'])
+            self.assertEqual(100, result['1000/first_row']['p95'])
+            self.assertNotIn('p95', result['100/move'])
+            with self.assertRaises(ValueError): scale_evidence(tmp, tests, ['iterations=1'])
+            path.write_text('\n'.join(map(json.dumps, rows[:-1] + rows[:1])))
+            with self.assertRaises(ValueError): scale_evidence(tmp, tests, [])
+
+    def test_stability_checks_duration_and_all_reopens(self):
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            test = ['example.Test#textThirtyMinutesAndHundredReopens']
+            report = directory / 'reader-result.json'
+            samples = directory / 'reader-reopen.ndjson'
+            row = dict(status='PASS', duration_ms=1800000, actual_soak_ms=1800123,
+                       gestures=200, reopens=100, pid='42')
+            report.write_text(json.dumps(row))
+            data = [json.dumps(dict(iteration=i+1, open_and_gesture_ms=110)) for i in range(100)]
+            samples.write_text('\n'.join(data))
+            self.assertEqual({'reader': row}, stability_evidence(tmp, test, []))
+            report.write_text(json.dumps(dict(row, actual_soak_ms=1799999)))
+            with self.assertRaises(ValueError): stability_evidence(tmp, test, [])
+            report.write_text(json.dumps(row))
+            samples.write_text('\n'.join(data[:-1] + data[:1]))
+            with self.assertRaises(ValueError): stability_evidence(tmp, test, [])
+            with self.assertRaises(ValueError): stability_evidence(tmp, test, ['soakMinutes=1'])
+            with self.assertRaises(ValueError): stability_evidence(tmp, ['T#pdfThirtyMinutesAndHundredReopens'], [])
 
     def output(self):
         return ''.join(event(n, 1) + event(n, 0) for n in self.names) + 'OK (2 tests)\nINSTRUMENTATION_CODE: -1\n'

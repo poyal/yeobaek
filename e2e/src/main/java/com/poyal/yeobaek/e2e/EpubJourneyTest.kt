@@ -257,7 +257,7 @@ class EpubJourneyTest {
         val name = "epub-backup-${System.currentTimeMillis()}.json"
         device.findObject(By.clazz("android.widget.EditText"))!!.text = name
         (device.findObject(By.res(Pattern.compile(".*:id/action_menu_save"))) ?: node("android:id/button1")).click()
-        node("backup_status"); shot("16-export")
+        find("backup_status", "general_settings_options"); shot("16-export")
         val backup = JSONObject(device.executeShellCommand("cat /sdcard/Download/YeobaekEPUB/$name"))
         Assert.assertEquals(2, backup.getInt("version"))
         Assert.assertEquals(1, backup.getJSONObject("library").getJSONArray("epubBookmarks").length())
@@ -267,7 +267,7 @@ class EpubJourneyTest {
         click("nav_settings"); click("settings_general"); find("backup_import", "general_settings_options"); click("backup_import")
         documentsFolder(); selectDocument(name)
         val restore = device.wait(Until.findObject(By.text("없는 기록 추가")), 10_000) ?: node("backup_restore_confirm")
-        shot("17-restore-preview"); restore.click(); node("backup_status")
+        shot("17-restore-preview"); restore.click(); find("backup_status", "general_settings_options")
         click("page_back"); click("nav_folder"); connect(); openReflow()
         Assert.assertEquals(progress.toDouble(), percent().toDouble(), 1.0)
         click("epub_bookmarks"); node("epub_mark_0"); shot("18-restored-bookmark"); click("sheet_close")

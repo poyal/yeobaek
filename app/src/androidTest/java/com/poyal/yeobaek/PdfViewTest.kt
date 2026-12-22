@@ -64,7 +64,8 @@ class PdfViewTest {
             }
             compose.waitUntil(10_000) { ready }
             compose.runOnIdle {
-                // Clamp to the end, then reduce the content viewport without moving its top.
+                // Remove the default 60dp/76dp insets before measuring physical pixels.
+                view.setContentInsets(0, 0)
                 view.move(PdfLocator(doc.pages.lastIndex, y = 1f, zoom = 4f))
                 val end = view.locator()
                 assertTrue(end.completed)

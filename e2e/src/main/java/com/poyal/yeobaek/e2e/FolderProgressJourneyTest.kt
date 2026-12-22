@@ -22,7 +22,7 @@ class FolderProgressJourneyTest {
         j.pickerFolder("YeobaekHistory")
         j.text("history.json").click()
         j.click("backup_restore_confirm")
-        j.await("History import failed", 120_000) { j.node("backup_status").text.contains("복원했습니다") }
+        j.awaitBackupStatus("복원했습니다", 120_000)
         j.click("page_back")
         j.click("nav_folder")
         val samples = File(j.out, "folder-latency.txt")

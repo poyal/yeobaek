@@ -42,7 +42,7 @@ class UpgradeJourneyTest {
         j.click("epub_bookmarks"); j.node("epub_mark_0"); j.click("sheet_close"); j.close("epub")
         j.click("nav_settings"); j.click("settings_general")
         assertTrue(j.node("theme_${before.getString("theme")}").isChecked)
-        j.click("page_back"); j.click("nav_folder"); j.open("01-short.txt", "reader")
+        j.click("page_back"); j.click("nav_folder"); j.click("root_YeobaekQA"); j.open("01-short.txt", "reader")
         before.put("pid", j.shell("pidof ${j.pkg}")); state.writeText(before.toString())
         j.device.pressHome(); android.os.SystemClock.sleep(1500)
     }

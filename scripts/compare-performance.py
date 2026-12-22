@@ -3,7 +3,7 @@
 import argparse
 import json
 from pathlib import Path
-from performance_metrics import HISTORY_P95_MS, distribution, regression, required_metrics
+from performance_metrics import HISTORY_P95_MS, distribution, frame_distribution, regression, required_metrics
 
 
 def read_run(path):
@@ -27,14 +27,7 @@ def read_run(path):
                             metrics[f"{case['name']}/HistoryPositionPerWriteMs"] = distribution(per_write, minimum=30)
                     metrics[f"{case['name']}/{name}"] = distribution(values['runs'], minimum=30)
             for name, values in case.get('sampledMetrics', {}).items():
-                rows = values['runs']
-                pooled = [n for row in rows for n in row]
-                value = distribution(pooled, minimum=1)
-                value['iterations'] = len(rows)
-                value['eligible'] = len(rows) >= 10 and all(rows)
-                if name == 'frameOverrunMs':
-                    value['over_deadline_percent'] = sum(n > 0 for n in pooled) / len(pooled) * 100
-                metrics[f"{case['name']}/{name}"] = value
+                metrics[f"{case['name']}/{name}"] = frame_distribution(values['runs'], name == 'frameOverrunMs')
     ui = {}
     for source in (path / 'journeys').rglob('latency.ndjson'):
         for line in source.read_text(encoding='utf-8').splitlines():

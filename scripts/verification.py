@@ -1,11 +1,13 @@
 """Shared host-side checks. Importing this module never contacts or changes a device."""
 from collections import Counter
 import hashlib
+import json
 from pathlib import Path
 import re
 import shlex
 import subprocess
 import uuid
+from performance_metrics import distribution
 
 TEST_AVDS = frozenset({'yeobaek-release-040', 'yeobaek-release-api30-040', 'yeobaek-soak-040'})
 
@@ -17,6 +19,27 @@ def sha256_file(path):
         for chunk in iter(lambda: stream.read(1024 * 1024), b''):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def descriptor_types(listing):
+    """Aggregate a diagnostic /proc/PID/fd listing without retaining document paths."""
+    types = Counter()
+    for line in listing.splitlines():
+        _, sep, target = line.partition(' -> ')
+        if not sep:
+            continue
+        if target.startswith(('socket:', 'pipe:', 'anon_inode:')):
+            kind = target.partition(':')[0]
+        elif target.startswith(('/memfd:', 'memfd:', '/dev/ashmem')):
+            kind = 'shared_memory'
+        elif target.startswith('/dev/'):
+            kind = 'device'
+        elif target.removesuffix(' (deleted)').lower().endswith(('.pdf', '.epub', '.txt', '.zip', '.cbz')):
+            kind = 'book'
+        else:
+            kind = 'other'
+        types[kind] += 1
+    return dict(types)
 
 
 def owned_processes(process_list, services, package):
@@ -53,6 +76,66 @@ def require_test_device(serial, avd, expected_avd=None):
         raise ValueError(f'Protected device: {serial}/{avd}; use a named verification AVD')
     if expected_avd is not None and avd != expected_avd:
         raise ValueError(f'AVD mismatch: expected {expected_avd}, got {avd}')
+
+
+def stability_evidence(directory, expected, arguments):
+    """Validate actual elapsed time and every reopen independently of JUnit's exit status."""
+    options = dict(value.split('=', 1) for value in arguments)
+    duration = int(options.get('soakMinutes', 30)) * 60_000
+    count = int(options.get('repetitions', 100))
+    if duration <= 0 or count <= 0:
+        raise ValueError('Invalid stability workload')
+    result = {}
+    kinds = {'text': 'reader', 'image': 'image', 'pdf': 'pdf', 'epub': 'epub'}
+    for test in expected:
+        prefix = test.split('#')[-1].removesuffix('ThirtyMinutesAndHundredReopens')
+        if prefix not in kinds:
+            raise ValueError(f'Unexpected stability test: {test}')
+        kind = kinds[prefix]
+        reports = list(Path(directory).rglob(f'{kind}-result.json'))
+        if len(reports) != 1:
+            raise ValueError(f'{kind}: missing or duplicate stability report')
+        path = reports[0]
+        row = json.loads(path.read_text(encoding='utf-8'))
+        if (row.get('status') != 'PASS' or row.get('duration_ms') != duration
+                or row.get('actual_soak_ms', 0) < duration or row.get('reopens') != count
+                or not str(row.get('pid', '')).isdigit() or row.get('gestures', 0) <= 0):
+            raise ValueError(f'{kind}: incomplete continuous reading')
+        samples = [json.loads(line) for line in path.with_name(f'{kind}-reopen.ndjson')
+                   .read_text(encoding='utf-8').splitlines()]
+        if ([s.get('iteration') for s in samples] != list(range(1, count + 1))
+                or any(s.get('open_and_gesture_ms', 0) <= 0 for s in samples)):
+            raise ValueError(f'{kind}: missing or invalid reopen observations')
+        result[kind] = row
+    return result
+
+
+def scale_evidence(directory, expected, arguments):
+    """Keep cold actions separate from the repeated first-row UI measurements."""
+    iterations = int(dict(value.split('=', 1) for value in arguments).get('iterations', 30))
+    if iterations < 1:
+        raise ValueError('Expected at least one observation')
+    counts = {}
+    for qualified in expected:
+        action, items = re.fullmatch(r'(browse|move)(\d+)', qualified.split('#')[-1]).groups()
+        if action == 'move':
+            counts[(int(items), action)] = 1
+        else:
+            counts[(int(items), 'first_row')] = iterations
+            for once in ('sort', 'search', 'fold', 'select'):
+                counts[(int(items), once)] = 1
+    paths = list(Path(directory).rglob('scale.ndjson'))
+    if len(paths) != 1:
+        raise ValueError('Missing or duplicate scale report')
+    values = {}
+    for line in paths[0].read_text(encoding='utf-8').splitlines():
+        row = json.loads(line)
+        if row['ms'] <= 0:
+            raise ValueError('Invalid scale observation')
+        values.setdefault((row['items'], row['action']), []).append(row['ms'])
+    if {key: len(series) for key, series in values.items()} != counts:
+        raise ValueError('Missing, duplicate or unexpected scale observations')
+    return {f'{items}/{action}': distribution(series) for (items, action), series in values.items()}
 
 
 def expected_tests(root, source_set, selections):
@@ -113,7 +196,6 @@ def instrumentation_result(raw, expected, exit_code=0):
 
 if __name__ == '__main__':
     import argparse
-    import json
     import sys
     parser = argparse.ArgumentParser()
     parser.add_argument('--log', type=Path, required=True)

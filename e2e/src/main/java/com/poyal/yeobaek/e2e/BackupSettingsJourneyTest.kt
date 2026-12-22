@@ -61,7 +61,7 @@ class BackupSettingsJourneyTest {
         j.find("backup_export", "general_settings_options").click(); j.pickerFolder()
         j.device.findObject(By.clazz("android.widget.EditText"))!!.text = name
         (j.device.findObject(By.res(Pattern.compile(".*:id/action_menu_save"))) ?: j.node("android:id/button1")).click()
-        j.await("Backup export did not complete") { j.node("backup_status").text.contains("저장했습니다") }
+        j.awaitBackupStatus("저장했습니다")
         return JSONObject(j.shell("cat /sdcard/Download/YeobaekQA/$name"))
     }
     private fun import(name: String, cancel: Boolean = false) {
@@ -69,7 +69,7 @@ class BackupSettingsJourneyTest {
         j.node("backup_restore_confirm")
         if (cancel) j.device.pressBack() else {
             j.click("backup_restore_confirm")
-            j.await("Backup restore did not complete") { j.node("backup_status").text.contains("복원했습니다") }
+            j.awaitBackupStatus("복원했습니다")
         }
     }
     @Test fun S11_fourFormatFreshRestoreAndDuplicateImportKeepCurrentPosition(): Unit = j.step("S11") {
@@ -101,6 +101,7 @@ class BackupSettingsJourneyTest {
         assertEquals(4, library.getJSONArray("books").length())
         for (key in listOf("bookmarks", "pdfBookmarks", "imageBookmarks", "epubBookmarks")) assertEquals(key, 1, library.getJSONArray(key).length())
         assertEquals("A newer PDF position must win", 59, library.getJSONArray("pdfPositions").getJSONObject(0).getInt("page"))
-        j.click("page_back"); j.click("nav_folder"); j.open("03-book.pdf", "pdf"); assertEquals(60, j.page("pdf"))
+        j.click("page_back"); j.click("nav_folder"); j.click("root_YeobaekQA")
+        j.open("03-book.pdf", "pdf"); assertEquals(60, j.page("pdf"))
     }
 }

@@ -54,6 +54,22 @@ def distribution(values, minimum=30):
     return result
 
 
+def frame_distribution(runs, deadline):
+    """Frame quantiles are pooled, but preserve rare misses in individual rounds."""
+    pooled = [sample for run in runs for sample in run]
+    result = distribution(pooled, minimum=1)
+    result.update(iterations=len(runs), eligible=len(runs) >= 10 and all(runs))
+    if deadline:
+        missed = [sum(ms > 0 for ms in run) for run in runs]
+        result.update(over_deadline_percent=sum(missed) / len(pooled) * 100,
+                      over_deadline_count=sum(missed),
+                      over_50ms_count=sum(ms >= 50 for ms in pooled),
+                      over_100ms_count=sum(ms >= 100 for ms in pooled),
+                      worst_iteration=1 + next(i for i, run in enumerate(runs) if result['maximum'] in run),
+                      iterations_with_misses=sum(count > 0 for count in missed))
+    return result
+
+
 def regression(name, before, after):
     if not before['eligible'] or not after['eligible']:
         raise ValueError('Insufficient samples')

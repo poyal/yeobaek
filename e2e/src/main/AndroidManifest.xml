@@ -1,6 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <queries><package android:name="com.poyal.yeobaek"/><package android:name="com.poyal.yeobaek.debug"/><package android:name="com.poyal.yeobaek.benchmark"/></queries>
+    <queries>
+        <package android:name="com.poyal.yeobaek"/>
+        <package android:name="com.poyal.yeobaek.debug"/>
+        <package android:name="com.poyal.yeobaek.benchmark"/>
+        <intent><action android:name="android.intent.action.OPEN_DOCUMENT_TREE"/></intent>
+    </queries>
     <application android:label="여백 자동 검사">
+        <provider android:name=".LibraryProvider" android:authorities="com.poyal.yeobaek.e2e.library"
+            android:exported="true" android:grantUriPermissions="true" android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter><action android:name="android.content.action.DOCUMENTS_PROVIDER" /></intent-filter>
+        </provider>
         <provider android:name=".ExternalInputProvider" android:authorities="com.poyal.yeobaek.e2e.inputs" android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -43,6 +43,14 @@ class JourneyDevice(val pkg: String = InstrumentationRegistry.getArguments().get
         node(tag).click(); device.waitForIdle()
     }
     fun text(value: String) = device.wait(Until.findObject(By.text(value)), 20_000) ?: error("Missing text: $value")
+    fun awaitBackupStatus(expected: String, timeout: Long = 30_000) {
+        // The result is below both buttons and may initially be outside the viewport.
+        await("Missing backup result: $expected", timeout) {
+            val status = device.findObject(By.res("backup_status"))
+            if (status == null) device.findObject(By.res("general_settings_options"))?.scroll(Direction.DOWN, .55f)
+            status?.text?.contains(expected) == true
+        }
+    }
     fun await(message: String, timeout: Long = 30_000, condition: () -> Boolean) {
         val deadline = SystemClock.elapsedRealtime() + timeout
         while (SystemClock.elapsedRealtime() < deadline) {
@@ -179,13 +187,29 @@ class JourneyDevice(val pkg: String = InstrumentationRegistry.getArguments().get
         check(systemClick(By.text(folder))) { "Missing document folder: $folder" }
     }
     fun connect(folder: String = "YeobaekQA") {
-        find("connect_folder").click(); pickerFolder(folder, navigateFromRoot = true)
-        check(systemClick(By.res(Pattern.compile(".*:id/action_menu_select")), optional = true) ||
-            systemClick(By.text("USE THIS FOLDER"), optional = true) ||
-            systemClick(By.text("이 폴더 사용"), optional = true)) { "Folder selection action missing" }
-        // DocumentsUI can replace the permission dialog's accessibility nodes while it opens.
-        systemClick(By.res("android:id/button1"), waitMillis = 5000)
-        node("folder_refresh")
+        find("connect_folder").click()
+        chooseTree(folder)
+    }
+    fun chooseTree(folder: String) {
+        pickerFolder(folder, navigateFromRoot = true)
+        confirmTree()
+    }
+    fun confirmTree() {
+        val use = By.res(Pattern.compile(".*:id/action_menu_select"))
+        val label = By.text(Pattern.compile("(?i)use this folder|이 폴더 사용"))
+        val allow = By.res("android:id/button1").text(Pattern.compile("(?i)allow|허용"))
+        // On API 36 both the toolbar and the permission dialog can use android:id/button1.
+        // Find the current action again after each transition, including stale node replacements.
+        await("SAF grant was not confirmed") {
+            if (device.currentPackageName == pkg) return@await exists("folder_refresh")
+            val button = device.findObject(allow) ?: device.findObject(use)
+                ?: device.findObject(label) ?: return@await false
+            if (button.isEnabled) {
+                button.click()
+                SystemClock.sleep(500)
+            }
+            false
+        }
     }
     fun open(file: String, kind: String) = step("open-$kind-$file") {
         find("file_$file").click(); ready(kind)
@@ -268,24 +292,35 @@ class JourneyDevice(val pkg: String = InstrumentationRegistry.getArguments().get
         click(if (accept) "resume_accept" else "resume_decline")
         if (accept) ready(kind) else node("library_list")
     }
-    fun viewport(kind: String): IntArray {
+    fun viewport(kind: String, verticalOffsetPx: Int = 0): IntArray {
         val body = body(kind).visibleBounds
         (device.findObject(By.res("${kind}_header")) ?: device.findObject(By.res("${kind}_back")))
             ?.visibleBounds?.let { body.top = maxOf(body.top, it.bottom + 8) }
         device.findObject(By.res("${kind}_footer"))?.visibleBounds?.let { body.bottom = minOf(body.bottom, it.top - 8) }
         val screenshot = instrumentation.uiAutomation.takeScreenshot()
-        val cropped = Bitmap.createBitmap(screenshot, body.left, body.top, body.width(), body.height())
+        val top = (body.top + verticalOffsetPx).coerceIn(0, screenshot.height - body.height())
+        val cropped = Bitmap.createBitmap(screenshot, body.left, top, body.width(), body.height())
         val small = Bitmap.createScaledBitmap(cropped, 64, 64, true)
         val pixels = IntArray(4096); small.getPixels(pixels, 0, 64, 0, 0, 64, 64)
         small.recycle(); cropped.recycle(); screenshot.recycle()
         return pixels
     }
     fun assertViewportRestored(kind: String, before: IntArray) {
+        // Readium restores a fractional progression. Allow one physical row of WebView
+        // rounding before downsampling, keeping the same 94% visual match threshold.
+        val offsets = if (kind == "epub") intArrayOf(0, 1, -1) else intArrayOf(0)
         await("$kind restored a different visible page", 20_000) {
-            val after = viewport(kind)
-            before.indices.count { i ->
-                (0..2).sumOf { channel -> abs((before[i] shr (channel * 8) and 255) - (after[i] shr (channel * 8) and 255)) } < 45
-            } >= before.size * .94
+            offsets.any { offset ->
+                val after = viewport(kind, offset)
+                val matched = before.indices.count { i ->
+                    (0..2).sumOf { channel -> abs((before[i] shr (channel * 8) and 255) - (after[i] shr (channel * 8) and 255)) } < 45
+                }
+                if (matched >= before.size * .94) {
+                    File(out, "viewport-matches.ndjson").appendText(JSONObject().put("kind", kind)
+                        .put("vertical_offset_px", offset).put("matched", matched).put("total", before.size).toString() + "\n")
+                    true
+                } else false
+            }
         }
     }
     fun settledViewport(kind: String): IntArray {

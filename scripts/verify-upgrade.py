@@ -18,6 +18,8 @@ p.add_argument('--serial', required=True)
 p.add_argument('--from-apk', type=Path, required=True)
 p.add_argument('--from-sha256', required=True)
 p.add_argument('--to-apk', type=Path, default=ROOT / 'app/build/outputs/apk/release/app-release.apk')
+p.add_argument('--test-apk', type=Path, default=ROOT / 'e2e/build/outputs/apk/debug/e2e-debug.apk')
+p.add_argument('--fixtures', type=Path, default=ROOT / '.tools/fixtures')
 p.add_argument('--output-parent', type=Path, default=ROOT / '.tools/verification')
 p.add_argument('--reboot-mode', choices=['adb', 'external'], default='adb',
     help='external waits for the host to cold-boot the same dedicated AVD without wiping its data')
@@ -25,7 +27,9 @@ args = p.parse_args()
 adb = os.environ.get('ADB', str(ROOT / '.tools/android-sdk/platform-tools' / ('adb.exe' if os.name == 'nt' else 'adb')))
 def adb_output(*parts, timeout=30):
     return subprocess.check_output([adb, '-s', args.serial, *parts], encoding='utf-8', timeout=timeout).strip()
-avd = adb_output('emu', 'avd', 'name').splitlines()[0]
+avd = (adb_output('shell', 'getprop', 'ro.boot.qemu.avd_name')
+       or adb_output('shell', 'getprop', 'ro.kernel.qemu.avd_name')
+       or adb_output('emu', 'avd', 'name').splitlines()[0])
 require_test_device(args.serial, avd)
 assert sha256_file(args.from_apk) == args.from_sha256.lower(), 'Published APK hash mismatch'
 out = args.output_parent / f'upgrade-{time.time_ns()}-{args.serial}'
@@ -85,7 +89,8 @@ def assert_records_preserved(before, after):
 def journey(apk, method):
     subprocess.run([sys.executable, str(ROOT / 'scripts/verify-device.py'), '--serial', args.serial,
         '--expected-avd', avd, '--suite', 'e2e', '--variant', 'release', '--theme', 'DARK', '--test-class', 'UpgradeJourneyTest',
-        '--method', method, '--apk', str(apk), '--output-parent', str(out)], check=True)
+        '--method', method, '--apk', str(apk), '--test-apk', str(args.test_apk),
+        '--fixtures', str(args.fixtures), '--output-parent', str(out)], check=True)
 def hashes():
     return sorted(adb_output('shell', 'find /sdcard/Download/YeobaekQA -type f -exec sha256sum {} +').splitlines())
 # The previous candidate may have a higher versionCode than the published source.

@@ -20,7 +20,7 @@ def rc4(key, data):
     return bytes(out)
 
 
-def pdf(path, pages, scanned=False, protected=False):
+def pdf(path, pages, scanned=False, protected=False, *, height=800):
     objects = [b'', b'', b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>']
     pixels = bytes([220, 40, 20, 10, 120, 220, 30, 180, 60, 240, 210, 20])
     image = zlib.compress(pixels)
@@ -31,9 +31,12 @@ def pdf(path, pages, scanned=False, protected=False):
         text = f'BT /F1 24 Tf 40 720 Td (Yeobaek PDF page {i + 1}) Tj 0 -40 Td (Searchable story and selection.) Tj ET\n'
         drawing = 'q 200 0 0 160 40 380 cm /Im1 Do Q\n0.1 0.5 0.8 rg 40 300 200 40 re f\n'
         content = (drawing if scanned else text + drawing).encode()
+        if height != 800:
+            content = b''.join(f'q 1 0 0 1 0 {y} cm\n'.encode() + content + b'Q\n'
+                               for y in range(0, height, 800))
         page_id = len(objects) + 1
         page_ids.append(page_id)
-        objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Rotate {rotate} /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 4 0 R >> >> /Contents {page_id + 1} 0 R >>'.encode())
+        objects.append(f'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 {height}] /Rotate {rotate} /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 4 0 R >> >> /Contents {page_id + 1} 0 R >>'.encode())
         objects.append(f'<< /Length {len(content)} >>\nstream\n'.encode() + content + b'endstream')
     objects[0] = b'<< /Type /Catalog /Pages 2 0 R >>'
     objects[1] = f'<< /Type /Pages /Count {pages} /Kids ['.encode() + b' '.join(f'{i} 0 R'.encode() for i in page_ids) + b'] >>'
