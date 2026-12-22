@@ -38,7 +38,8 @@ internal class PersonalSettingsSelected : Exception()
 internal fun ReadingBackup.deviceOnly(): ReadingBackup {
     val ids = library.books.filter { it.uri.startsWith(PREFIX) || it.sourceKey.startsWith("drive:") }
         .mapTo(hashSetOf()) { it.id }
-    if (ids.isEmpty() && settings.overrides.keys.none { it.startsWith("folder:drive:") } &&
+    if (ids.isEmpty() && settings.folderSorts.keys.none { it.startsWith("drive:") } &&
+        settings.foldCompleted.keys.none { it.startsWith("drive:") } && settings.overrides.keys.none { it.startsWith("folder:drive:") } &&
         settings.folders.values.none { it.startsWith("drive:") }) return this
     return copy(library = library.copy(
         books = library.books.filterNot { it.id in ids },
@@ -51,6 +52,8 @@ internal fun ReadingBackup.deviceOnly(): ReadingBackup {
         epubPositions = library.epubPositions.filterNot { it.bookId in ids },
         epubBookmarks = library.epubBookmarks.filterNot { it.bookId in ids },
     ), settings = settings.copy(
+        folderSorts = settings.folderSorts.filterKeys { !it.startsWith("drive:") },
+        foldCompleted = settings.foldCompleted.filterKeys { !it.startsWith("drive:") },
         folders = settings.folders.filterNot { it.key in ids || it.value.startsWith("drive:") },
         overrides = settings.overrides.filterKeys { key ->
             !key.startsWith("folder:drive:") && !(key.startsWith("book:") && key.substringAfter(':').substringBefore(':') in ids)
@@ -195,6 +198,7 @@ fun validateBackup(value: ReadingBackup) {
     require(data.pdfPositions.all { valid(it.bookId, it.page, it.x, it.y, it.zoom) } && data.pdfBookmarks.all { valid(it.bookId, it.page, it.x, it.y, it.zoom) })
     require(data.imagePositions.all { valid(it.bookId, it.page, it.x, it.y, it.zoom) && it.segment in -1..1 } &&
         data.imageBookmarks.all { valid(it.bookId, it.page, it.x, it.y, it.zoom) && it.segment in -1..1 })
+    require(value.settings.completionPx >= 0)
     require(value.settings.crops.values.all { it.valid() })
     require(value.settings.screen.brightness.isFinite() && value.settings.screen.brightness in -1f..1f &&
         value.settings.screen.rotation in setOf("SYSTEM", "PORTRAIT", "LANDSCAPE"))

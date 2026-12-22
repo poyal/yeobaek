@@ -53,6 +53,7 @@ fun pdfColors(prefs: PdfPreferences, app: PaperColors) = when (prefs.canvas) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val nativeMenu by rememberUpdatedState(prefs.menuVisibility)
+    val readerSettings by vm.settings.collectAsStateWithLifecycle()
     val chrome by vm.readerChrome.collectAsStateWithLifecycle()
     var endTop by remember(opened.token) { mutableStateOf<Int?>(null) }
     var actionHeight by remember(opened.token, density) { mutableIntStateOf(with(density) { 96.dp.roundToPx() }) }
@@ -76,6 +77,7 @@ fun pdfColors(prefs: PdfPreferences, app: PaperColors) = when (prefs.canvas) {
                     native.open(opened.document, locator)
                     view = native
                 } }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("pdf_body"), onRelease = { it.dispose() }, update = { native ->
+                    native.completionPx = readerSettings.completionPx
                     if (zoomReset != consumedZoomReset) { native.resetZoom(); consumedZoomReset = zoomReset }
                     native.setContentInsets(headerHeight, footerHeight, actionHeight)
                     native.configure(prefs, p.alt.toArgb()); native.highlight = highlight; native.selection = selection

@@ -13,6 +13,31 @@ import org.junit.Test
 import java.util.UUID
 
 class ImagePersistenceTest {
+    @Test fun movingFolderPreservesPagePositionBookmarksAndBookId() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+        try {
+            val dao = db.library()
+            val book = Book("id", "src", "content://local/old", "old", "A", version = "v", format = "IMAGE_FOLDER")
+            val session = dao.activate(book)
+            val old = "content://local/old/page.png"
+            val new = "content://local/new/page.png"
+            dao.saveImage(ImagePosition(book.id, "v", old, y = .37f, completed = true, session = session, sequence = 1))
+            dao.addImageBookmark(ImageBookmark("mark", book.id, "v", old, 0, "page.png", segment = 1))
+            val updated = requireNotNull(dao.book(book.id)).copy(sourceKey = "dest", uri = "content://local/new", name = "new", folder = "B")
+            dao.relocate(listOf(updated), mapOf(old to new))
+            assertNull(dao.source("src"))
+            assertEquals(updated, dao.source("dest"))
+            val saved = requireNotNull(dao.imagePosition(book.id, "v"))
+            assertEquals(new, saved.pageKey)
+            assertEquals(.37f, saved.y, .001f)
+            assertTrue(saved.completed)
+            val mark = dao.imageBookmarks(book.id).first().single()
+            assertEquals(new, mark.pageKey)
+            assertEquals(1, mark.segment)
+        } finally { db.close() }
+    }
+
     private fun legacyDatabase(version: Int, seed: (SQLiteDatabase) -> Unit): String {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val context = instrument.targetContext

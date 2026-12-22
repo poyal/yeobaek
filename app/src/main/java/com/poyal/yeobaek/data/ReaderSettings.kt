@@ -19,8 +19,13 @@ enum class FolderSort { NAME, MODIFIED, SIZE }
     val screen: ScreenSettings = ScreenSettings(),
     val sort: FolderSort = FolderSort.NAME,
     val crops: Map<String, CropRect> = emptyMap(),
+    val completionPx: Int = 100,
+    val folderSorts: Map<String, FolderSort> = emptyMap(),
+    val foldCompleted: Map<String, Boolean> = emptyMap(),
     val explicitFields: Set<String> = emptySet(),
 ) {
+    fun sortFor(key: String?) = folderSorts[key] ?: sort
+
     internal fun mergeDisplaySettings(incoming: ReaderSettings): ReaderSettings {
         // Older backups have no presence flags. Preserve their non-default local values.
         val defaults = ScreenSettings()
@@ -33,6 +38,9 @@ enum class FolderSort { NAME, MODIFIED, SIZE }
                 pick("awake", screen.awake, defaults.awake, incoming.screen.awake),
             ),
             sort = pick("sort", sort, FolderSort.NAME, incoming.sort),
+            completionPx = pick("completionPx", completionPx, 100, incoming.completionPx),
+            folderSorts = incoming.folderSorts + folderSorts,
+            foldCompleted = incoming.foldCompleted + foldCompleted,
             explicitFields = explicitFields + incoming.explicitFields,
         )
     }

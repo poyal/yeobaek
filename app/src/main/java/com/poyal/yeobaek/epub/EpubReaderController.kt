@@ -105,6 +105,11 @@ class EpubReaderController(private val scope: CoroutineScope, private val dao: L
         catch (e: CancellationException) { dirty = true; throw e }
         catch (_: Exception) { if (opened?.token == doc.token) dirty = true; error("EPUB 읽기 위치를 저장하지 못했습니다.") }
     }
+    fun scrollCompletion(value: Boolean) {
+        if (!ready.value || !userNavigated || completed.value == value) return
+        completed.value = value
+        dirty = true
+    }
     fun finish() { userNavigated = false; completed.value = true; dirty = true; scope.launch { flush() } }
     suspend fun close() = withContext(NonCancellable) {
         capture(); flush()

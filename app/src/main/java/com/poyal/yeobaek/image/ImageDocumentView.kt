@@ -387,6 +387,7 @@ class ImageDocumentView(context: Context) : View(context) {
         unmeasuredPosition = p.takeUnless { pages[it.page].measured }
         pending = null
     }
+    var completionPx = 100
     fun locator(): ImageLocator {
         pending?.let { return it }
         unmeasuredPosition?.let { return it }
@@ -399,9 +400,11 @@ class ImageDocumentView(context: Context) : View(context) {
         val c = crop(page, half)
         val savedHalf = if (half < 0 && page == focus && !pages[page].measured) segment else half
         // A single image or the last spread can be many viewports tall.
-        val completed = total <= scroll + contentHeight + 1f && if (preferences.mode == ImageMode.VERTICAL) {
-            pages.last().measured
+        val bottom = scroll + contentHeight
+        val lastVisible = if (preferences.mode == ImageMode.VERTICAL) {
+            pages.last().measured && pageStart(starts.lastIndex) < bottom
         } else lastSpread && currentGroup.all { pages[it].measured }
+        val completed = com.poyal.yeobaek.data.withinReadingEnd(total - bottom, completionPx, lastVisible)
         return ImageLocator(page, pages[page].key, c.left + (-r.left / r.width()).coerceIn(0f, 1f) * c.width,
             c.top + ((topPad - r.top + readingScroll - scroll) / r.height()).coerceIn(0f, 1f) * c.height, zoom,
             completed, savedHalf, savedHalf >= 0 && savedHalf != firstHalf(),

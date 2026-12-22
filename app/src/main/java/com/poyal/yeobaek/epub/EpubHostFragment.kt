@@ -249,6 +249,7 @@ class EpubHostFragment : Fragment(), EpubRenderer {
                 val options = JSONObject().put("outline", outline)
                     .put("scroll", native.overflow.value.scroll)
                     .put("footer", vm.epub.value.mode == EpubMode.SCROLL && native.overflow.value.scroll)
+                    .put("completionPx", vm.settings.value.completionPx)
                     .put("height", vm.epubReader.endActionHeight.value)
                     .put("top", vm.epubReader.startInsetHeight.value)
                     .put("viewportHeight", view?.height?.coerceAtLeast(1) ?: 1)
@@ -283,6 +284,11 @@ class EpubHostFragment : Fragment(), EpubRenderer {
         } ?: epubOutlineIndex(document.outline, href)
         vm.epubReader.navigation.update { it.copy(atEnd = sample.optBoolean("atEnd"),
             horizontalViewport = sample.optBoolean("horizontal"), endActionTop = top, outlineIndex = outlineIndex) }
+        if (loaded && expectedHref == null && native.overflow.value.scroll &&
+            document.resourceIndex(native.currentLocator.value) == document.publication.readingOrder.lastIndex &&
+            configuredHref?.let { sameEpubResource(it, href) } == true && sample.has("complete")) {
+            vm.epubReader.scrollCompletion(sample.getBoolean("complete"))
+        }
         if (loaded && expectedHref == null) vm.epubReader.pending.value?.let {
             if (move(it)) vm.epubReader.pending.compareAndSet(it, null)
         }
@@ -354,7 +360,7 @@ class EpubHostFragment : Fragment(), EpubRenderer {
         val doc = opened.document
         if (doc.resourceIndex(before) != doc.publication.readingOrder.lastIndex) return false
         val end = if (doc.fixed) true else if (!native.overflow.value.scroll) page >= pageCount - 1 else {
-            native.evaluateJavascript("(function(){if(window.__yeobaekNavigation)return window.__yeobaekNavigation.atEnd();var e=document.scrollingElement||document.documentElement;return e.scrollTop+e.clientHeight>=e.scrollHeight-2;})()") == "true"
+            native.evaluateJavascript("(function(){if(window.__yeobaekNavigation)return window.__yeobaekNavigation.withinEnd();return false;})()") == "true"
         }
         return end && active() && navigator === native && native.currentLocator.value == before
     }

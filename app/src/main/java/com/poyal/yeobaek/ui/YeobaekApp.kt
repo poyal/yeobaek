@@ -2,7 +2,7 @@
 package com.poyal.yeobaek.ui
 
 import android.app.Activity
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -101,8 +101,10 @@ import java.util.Locale
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(vm::connect) }
     val bookPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), vm::finishReconnect)
     val imageFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), vm::finishReconnect)
-    val chooseFolder = { folderPicker.launch(app.tree.takeIf(String::isNotEmpty)?.let(Uri::parse)) }
-    BackHandler(state.hasReader || state.screen != "folder" || state.path.size > 1 || state.sheet != null) {
+    val chooseFolder = { folderPicker.launch(state.path.firstOrNull()?.takeUnless { drive.selected }?.let { treeUri(it).toUri() }
+        ?: app.tree.takeIf(String::isNotEmpty)?.toUri()) }
+    FilePanels(vm, app, chooseFolder) { root -> folderPicker.launch(root.tree.toUri()) }
+    BackHandler(state.hasReader || state.screen != "folder" || state.path.size > 1 || (!drive.selected && state.path.isNotEmpty()) || state.sheet != null) {
         if (state.readingEnd?.opening == true) {
             vm.cancelOpen()
             return@BackHandler
@@ -117,7 +119,7 @@ import java.util.Locale
                 else if (showingPdfSettings) PdfSettingsScreen(vm, editPdf)
                 else if (showingImageSettings) ImageSettingsScreen(vm, editImage)
                 else if (showingImagePages) ImagePagesScreen(vm, state.imageReader!!, image)
-                else if (showingGeneralSettings) GeneralSettingsScreen(vm, app, chooseFolder)
+                else if (showingGeneralSettings) GeneralSettingsScreen(vm, app)
                 else if (state.epubReader != null) EpubReaderScreen(vm, state.epubReader!!, epub, Modifier.weight(1f))
                 else if (state.imageReader != null) ImageReaderScreen(vm, state.imageReader!!, image, Modifier.weight(1f),
                     state.readingEnd?.takeIf { it.token == state.imageReader?.token }?.folderPosition)
@@ -137,7 +139,7 @@ import java.util.Locale
                     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         listOf(Triple("folder", "홈", Icons.Outlined.Home), Triple("recent", "최근 읽기", Icons.Outlined.Schedule), Triple("settings", "설정", Icons.Outlined.Tune)).forEach { (id, label, icon) ->
                             val active = state.screen == id || (id == "settings" && state.screen in listOf("about", "updates"))
-                            Column(Modifier.weight(1f).clickable { vm.screen(id) }.testTag("nav_$id").semantics { selected = active }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(Modifier.weight(1f).clickable { if (id == "folder") vm.libraryHome() else vm.screen(id) }.testTag("nav_$id").semantics { selected = active }.padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(icon, null, Modifier.size(22.dp), tint = if (active) appColors.accent else appColors.muted)
                                 Text(label, fontSize = 11.sp, color = appColors.muted)
                             }
@@ -245,9 +247,47 @@ import java.util.Locale
     val drive by vm.drive.options.collectAsStateWithLifecycle()
     val reading by vm.folderReading.collectAsStateWithLifecycle()
     var query by rememberSaveable(state.path.lastOrNull()?.uri) { mutableStateOf("") }
-    val ordered = remember(state.entries, settings.sort) { sortEntries(state.entries, settings.sort) }
-    val entries = remember(ordered, query) { if (query.isEmpty()) ordered else ordered.filter { it.name.contains(query, ignoreCase = true) } }
+    val manager = vm.fileManager
+    val path = state.path
+    val current = path.lastOrNull()
+    val home = !drive.selected && current == null && state.folderError == null
+    val folderKey = remember(current) { current?.let { vm.entryKey(it.uri) } }
+    val sort = settings.sortFor(folderKey)
+    val fold = settings.foldCompleted[folderKey] == true
+    var expanded by rememberSaveable(folderKey, fold) { mutableStateOf(false) }
+    var favoritesOpen by rememberSaveable { mutableStateOf(true) }
+    var selection by remember(folderKey) { mutableStateOf<Set<String>?>(null) }
+    val selecting = selection != null
+    BackHandler(selecting) { selection = null }
+    val ordered = remember(state.entries, sort) { sortEntries(state.entries, sort) }
     val booksBySource = remember(knownBooks) { knownBooks.associateBy { it.sourceKey } }
+    val filtered = remember(ordered, query, state.showAll) {
+        ordered.filter { (it.directory || it.supported || state.showAll) && it.name.contains(query, ignoreCase = true) }
+    }
+    val folded = remember(filtered, reading, fold, query, booksBySource, progress) {
+        if (!fold || query.isNotEmpty()) emptySet() else filtered.filter { entry ->
+            val source = vm.entryKey(entry.uri)
+            val book = booksBySource[source]
+            canFoldEpisode(entry, book, book?.let { progress[it.id] }, source in reading.parents)
+        }.mapTo(hashSetOf()) { it.uri }
+    }
+    val entries = remember(filtered, folded, expanded) {
+        if (expanded || folded.isEmpty()) filtered else filtered.filterNot { it.uri in folded }
+    }
+    val selected = remember(selection, entries) { entries.filter { it.uri in selection.orEmpty() } }
+    val canEdit by produceState(false, current, app.library.roots, state.folderRevision) {
+        value = current != null && !drive.selected && withContext(Dispatchers.IO) { manager.files.writable(current) }
+    }
+    fun select(entry: DocumentEntry) {
+        val ids = selection ?: return
+        selection = if (entry.uri in ids) ids - entry.uri else ids + entry.uri
+    }
+    fun menu(entry: DocumentEntry, book: Book?) = manager.show(FilePanel.Menu(FileBatch(path, listOf(entry)), book))
+    fun finishSelection(move: Boolean) {
+        val batch = FileBatch(path, selected)
+        selection = null
+        manager.show(if (move) FilePanel.Destination(batch) else FilePanel.Remove(batch))
+    }
     val libraryList = key(state.path.lastOrNull()?.uri) { rememberLazyListState() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     if (!state.folderBusy && state.folderError == null && state.preparing == null) {
@@ -260,96 +300,172 @@ import java.util.Locale
             }
         }
     }
-    LazyColumn(modifier.fillMaxWidth().testTag("library_list"), state = libraryList, contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-        item {
-            Small("나의 읽는 자리")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Symbol(); Text("여백", Modifier.padding(start = 8.dp), fontFamily = Serif, fontSize = 31.sp)
-                Text("이야기가 머무는 곳", Modifier.weight(1f).padding(start = 12.dp), fontSize = 9.sp, color = p.muted)
-            }
-            Spacer(Modifier.height(24.dp))
-        }
-        if (drive.root != null) item {
-            ChoiceGroup(listOf(false, true), drive.selected, { if (it) "Google Drive" else "내 기기" },
-                { if (it) "storage_drive" else "storage_device" }, Modifier.padding(bottom = 16.dp), vm::switchStorage)
-        }
-        if (!drive.selected && app.tree.isEmpty() && state.path.isEmpty()) item {
-            EmptyState("읽을 이야기가 있는\n폴더를 골라 주세요.", "파일은 기기에 그대로 두고 읽습니다.\n다음 실행에도 이 폴더에서 시작해요.") {
-                PaperButton("시작 폴더 선택", "connect_folder", Modifier.fillMaxWidth(), onClick = chooseFolder)
-            }
-        } else {
-            if (recent != null) item {
-                val position = progress[recent.id] ?: ReadingProgress.Unknown
-                Surface(onClick = { vm.openBook(recent) }, color = p.soft, shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, p.line), modifier = Modifier.fillMaxWidth().testTag("continue_card")) {
-                    Column(Modifier.padding(20.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Outlined.MenuBook, null, Modifier.size(16.dp), tint = p.accent); Small("이어 읽기", Modifier.padding(start = 8.dp)) }
-                        Text(if (recent.format == "IMAGE_FOLDER") recent.name else recent.name.substringBeforeLast(".", recent.name), Modifier.fillMaxWidth().padding(vertical = 12.dp), fontFamily = Serif, fontSize = 23.sp, lineHeight = 32.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) { Text(position.label, Modifier.weight(1f), color = p.accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp); Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp)) }
-                        LinearProgressIndicator(progress = { position.fraction?.toFloat() ?: 0f }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp), color = p.accent, trackColor = p.line)
-                    }
+    Column(modifier.fillMaxWidth()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().testTag("library_list"), state = libraryList, contentPadding = PaddingValues(24.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+            if (home || drive.selected) item {
+                Small("나의 읽는 자리")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Symbol(); Text("여백", Modifier.padding(start = 8.dp), fontFamily = Serif, fontSize = 31.sp)
+                    Spacer(Modifier.weight(1f))
+                    if (home) Tool(Icons.Outlined.DeleteOutline, "휴지통", "home_trash") { manager.show(FilePanel.Trash) }
                 }
                 Spacer(Modifier.height(24.dp))
             }
-            item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.path.size > 1) Tool(Icons.Outlined.ArrowUpward, "상위 폴더", "folder_up", onClick = vm::up) else Icon(Icons.Outlined.FolderOpen, null, Modifier.size(18.dp), tint = p.accent)
-                    Text(state.path.joinToString(" / ") { it.name }.ifEmpty { if (drive.selected) drive.root?.name.orEmpty() else app.label }, Modifier.weight(1f).padding(start = 8.dp), color = p.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Tool(Icons.Outlined.Refresh, "새로고침", "folder_refresh", onClick = vm::refresh)
-                }
-                Rule()
-                Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("폴더와 파일", Modifier.weight(1f), fontSize = 13.sp)
-                    Tool(
-                        if (state.showAll) Icons.Outlined.FilterAltOff else Icons.Outlined.FilterAlt,
-                        if (state.showAll) "읽을 수 있는 파일만 보기" else "모든 파일 보기",
-                        "show_all",
-                        Modifier.semantics { stateDescription = if (state.showAll) "모든 파일 표시 중" else "TXT·EPUB·PDF·이미지·압축파일 표시 중" },
-                        onClick = vm::showAll
-                    )
-                }
-                LibrarySearchRow(query = query, onQueryChange = { query = it },
-                    options = listOf(FolderSort.NAME to "이름순", FolderSort.MODIFIED to "최신순", FolderSort.SIZE to "큰 파일순"),
-                    selection = settings.sort, onSelectionChange = vm::setFolderSort,
-                    selectorTag = "folder_sort", selectorDescription = "폴더와 파일 정렬", optionTag = { "sort_$it" },
-                    searchTag = "folder_search", searchDescription = "현재 폴더에서 찾기", modifier = Modifier.padding(bottom = 12.dp))
-                if (state.folderBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (drive.root != null) item {
+                ChoiceGroup(listOf(false, true), drive.selected, { if (it) "Google Drive" else "내 기기" },
+                    { if (it) "storage_drive" else "storage_device" }, Modifier.padding(bottom = 16.dp), vm::switchStorage)
             }
-            if (state.folderError != null) item {
-                if (drive.selected) EmptyState("Drive 폴더를 불러오지 못했습니다.", state.folderError) {
-                    PaperButton("연결 설정", "drive_reconnect", onClick = { vm.screen("general_settings") })
-                } else EmptyState("폴더를 다시 연결해 주세요.", state.folderError) { PaperButton("폴더 다시 연결", "reconnect_folder", onClick = chooseFolder) }
-            }
-            else {
-                val folders = entries.filter { it.directory }
-                items(folders, key = { it.uri }) { entry ->
-                    Surface(onClick = { vm.enter(entry) }, color = p.alt, shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier.padding(bottom = 8.dp).fillMaxWidth().testTag("folder_${entry.name}")) {
-                        Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) { FolderFileThumbnail(vm, entry) }
-                            Text(entry.name, Modifier.weight(1f).padding(start = 12.dp, end = 8.dp), fontSize = 13.sp,
-                                lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            val source = remember(entry.uri) { vm.entryKey(entry.uri) }
-                            val book = booksBySource[source]?.takeIf { it.format == "IMAGE_FOLDER" }
-                            if (source in reading.parents) {
-                                FolderStatus(vm.folderBooks.progress, entry)
-                            } else if (book != null && source in reading.started) {
-                                ReadingProgressCircle(progress[book.id] ?: ReadingProgress.Unknown, Modifier.testTag("status_${entry.name}"))
-                            }
-                            Spacer(Modifier.width(48.dp))
+            if (!drive.selected && app.tree.isEmpty() && state.path.isEmpty()) item {
+                EmptyState("읽을 이야기가 있는\n폴더를 골라 주세요.", "파일은 기기에 그대로 두고 읽습니다.\n다음 실행에도 이 폴더에서 시작해요.") {
+                    PaperButton("시작 폴더 선택", "connect_folder", Modifier.fillMaxWidth(), onClick = chooseFolder)
+                }
+            } else {
+                if (recent != null && (home || drive.selected)) item {
+                    val position = progress[recent.id] ?: ReadingProgress.Unknown
+                    Surface(onClick = { vm.openBook(recent) }, color = p.soft, shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, p.line), modifier = Modifier.fillMaxWidth().testTag("continue_card")) {
+                        Column(Modifier.padding(20.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) { Icon(Icons.Outlined.MenuBook, null, Modifier.size(16.dp), tint = p.accent); Small("이어 읽기", Modifier.padding(start = 8.dp)) }
+                            Text(if (recent.format == "IMAGE_FOLDER") recent.name else recent.name.substringBeforeLast(".", recent.name), Modifier.fillMaxWidth().padding(vertical = 12.dp), fontFamily = Serif, fontSize = 23.sp, lineHeight = 32.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Row(Modifier.padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) { Text(position.label, Modifier.weight(1f), color = p.accent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp); Icon(Icons.Outlined.ChevronRight, null, Modifier.size(20.dp)) }
+                            LinearProgressIndicator(progress = { position.fraction?.toFloat() ?: 0f }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp), color = p.accent, trackColor = p.line)
                         }
                     }
+                    Spacer(Modifier.height(24.dp))
                 }
-                val files = entries.filter { !it.directory && (state.showAll || it.supported) }
-                if (files.isEmpty() && folders.isEmpty() && !state.folderBusy) item { EmptyState(if (query.isEmpty()) "아직 책이 없어요." else "검색 결과가 없어요.", if (query.isEmpty()) "이 폴더에 TXT·EPUB·PDF·이미지 또는 압축파일을 넣고 새로고침해 주세요." else "파일명이나 검색어를 확인해 주세요.") }
-                items(files, key = { it.uri }) { file ->
-                    Column {
-                        val book = booksBySource[vm.entryKey(file.uri)]
-                        BookFileRow(file.name, fileMetadata(file), progress = if (file.supported) book?.let { progress[it.id] } ?: ReadingProgress.Unread else null,
-                            tag = "file_${file.name}", menuTag = "file_info_${file.name}", onOpen = { vm.enter(file) }, onInfo = { vm.info(file) },
-                            onManage = book?.let { { vm.sheet("forget:${it.id}") } }) { FolderFileThumbnail(vm, file) }
-                        Rule()
+                if (home) {
+                    if (app.library.favorites.isNotEmpty()) {
+                        item {
+                            Row(Modifier.fillMaxWidth().clickable { favoritesOpen = !favoritesOpen }.heightIn(min = 56.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Text("즐겨찾기", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                                Icon(if (favoritesOpen) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                                    if (favoritesOpen) "접기" else "펼치기")
+                            }
+                        }
+                        if (favoritesOpen) items(app.library.favorites, key = { "favorite:" + it.path.last().uri }) { link ->
+                            LibraryLink(link.path.last().name, link.path.dropLast(1).joinToString(" / ") { it.name },
+                                "favorite_" + link.path.last().name, true, { vm.openPath(link.path) }, { vm.favorite(link.path) })
+                        }
+                    }
+                    item {
+                        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("시작 폴더", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+                            PaperButton("추가", "add_root", outlined = true, onClick = chooseFolder)
+                        }
+                    }
+                    items(app.library.roots, key = { "root:" + it.tree }) { root ->
+                        LibraryLink(root.name, rootCaption(root), "root_" + root.name, false,
+                            { vm.openRoot(root.tree) }, { manager.show(FilePanel.Roots) })
+                    }
+                } else item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (selecting) {
+                            Tool(Icons.Outlined.Close, "선택 닫기", "exit_selection") { selection = null }
+                            Text("${selected.size}개 선택", Modifier.weight(1f))
+                            val all = entries.isNotEmpty() && selected.size == entries.size
+                            PaperButton(if (all) "전체 해제" else "전체 선택", "select_all", outlined = true) {
+                                selection = if (all) emptySet() else entries.mapTo(hashSetOf()) { it.uri }
+                            }
+                        } else {
+                            if (!drive.selected || path.size > 1)
+                                Tool(Icons.Outlined.ArrowUpward, "상위 폴더", "folder_up", onClick = vm::up)
+                            Text(current?.name ?: app.label, Modifier.weight(1f), fontWeight = FontWeight.Medium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            if (current != null && !drive.selected) {
+                                val favorite = app.library.favorites.any { vm.entryKey(it.path.last().uri) == folderKey }
+                                Tool(if (favorite) Icons.Outlined.Star else Icons.Outlined.StarBorder,
+                                    if (favorite) "즐겨찾기 해제" else "즐겨찾기 추가", "folder_favorite") { vm.favorite(path) }
+                            }
+                            Tool(Icons.Outlined.Refresh, "새로고침", "folder_refresh", onClick = vm::refresh)
+                            if (current != null) Tool(Icons.Outlined.MoreVert, "현재 폴더 설정", "folder_options") {
+                                manager.show(FilePanel.Folder(path))
+                            }
+                        }
+                    }
+                    Small(path.joinToString(" / ") { it.name }, Modifier.padding(vertical = 8.dp))
+                    Rule()
+                    Row(Modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("폴더와 파일", Modifier.weight(1f), fontSize = 13.sp)
+                        if (selecting) Small("표시된 항목만 선택")
+                        else if (!drive.selected && current != null) {
+                            if (canEdit) PaperButton("선택", "select_files", outlined = true, enabled = !state.folderBusy) {
+                                selection = emptySet()
+                            } else PaperButton("쓰기 권한 연결", "folder_write", outlined = true, onClick = chooseFolder)
+                        }
+                    }
+                    LibrarySearchRow(query = query, onQueryChange = { query = it; selection = selection?.let { emptySet() } },
+                        options = listOf(FolderSort.NAME to "이름순", FolderSort.MODIFIED to "최신순", FolderSort.SIZE to "큰 파일순"),
+                        selection = sort, onSelectionChange = vm::setFolderSort,
+                        selectorTag = "folder_sort", selectorDescription = "폴더와 파일 정렬", optionTag = { "sort_$it" },
+                        searchTag = "folder_search", searchDescription = "현재 폴더에서 찾기", modifier = Modifier.padding(bottom = 12.dp))
+                    if (state.folderBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                if (state.folderError != null) item {
+                    if (drive.selected) EmptyState("Drive 폴더를 불러오지 못했습니다.", state.folderError) {
+                        PaperButton("연결 설정", "drive_reconnect", onClick = { vm.screen("general_settings") })
+                    } else EmptyState("폴더를 다시 연결해 주세요.", state.folderError) { PaperButton("폴더 다시 연결", "reconnect_folder", onClick = chooseFolder) }
+                }
+                else if (!home) {
+                    if (folded.isNotEmpty()) item {
+                        Surface(onClick = { expanded = !expanded; selection = selection?.let { emptySet() } },
+                            shape = RoundedCornerShape(6.dp), color = p.soft, modifier = Modifier.fillMaxWidth()
+                                .padding(bottom = 8.dp).testTag("completed_group")) {
+                            Row(Modifier.padding(horizontal = 12.dp).heightIn(min = 50.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown, null)
+                                Text("다 읽은 회차 ${folded.size}개", Modifier.weight(1f).padding(horizontal = 8.dp), fontSize = 14.sp)
+                                Small(if (expanded) "접기" else "펼치기")
+                            }
+                        }
+                    }
+                    items(entries, key = { it.uri }) { entry ->
+                        val source = remember(entry.uri) { vm.entryKey(entry.uri) }
+                        val book = booksBySource[source]
+                        val checked = entry.uri in selection.orEmpty()
+                        val click = { if (selecting) select(entry) else vm.enter(entry) }
+                        val thumb: @Composable () -> Unit = {
+                            if (selecting) Checkbox(checked, onCheckedChange = null) else FolderFileThumbnail(vm, entry)
+                        }
+                        val more: @Composable () -> Unit = {
+                            if (!selecting) Tool(Icons.Outlined.MoreVert, "${entry.name} 더보기",
+                                if (entry.directory) "folder_menu_${entry.name}" else "file_info_${entry.name}") { menu(entry, book) }
+                        }
+                        if (entry.directory) {
+                            Surface(onClick = click, color = if (checked) p.soft else p.alt, shape = RoundedCornerShape(4.dp),
+                                modifier = Modifier.padding(bottom = 8.dp).fillMaxWidth().testTag("folder_${entry.name}")) {
+                                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.width(36.dp), contentAlignment = Alignment.Center) { thumb() }
+                                    Text(entry.name, Modifier.weight(1f).padding(start = 12.dp, end = 8.dp), fontSize = 13.sp,
+                                        lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    if (source in reading.parents) FolderStatus(vm.folderBooks.progress, entry)
+                                    else if (book?.format == "IMAGE_FOLDER" && source in reading.started)
+                                        ReadingProgressCircle(progress[book.id] ?: ReadingProgress.Unknown, Modifier.testTag("status_${entry.name}"))
+                                    if (!drive.selected) more() else Spacer(Modifier.width(48.dp))
+                                }
+                            }
+                        } else {
+                            Column(Modifier.background(if (checked) p.soft else p.surface)) {
+                                BookFileRow(entry.name, fileMetadata(entry), progress = if (entry.supported)
+                                    book?.let { progress[it.id] } ?: ReadingProgress.Unread else null,
+                                    tag = "file_${entry.name}", menuTag = "file_info_${entry.name}", onOpen = click,
+                                    onInfo = { vm.info(entry) }, onManage = book?.let { { vm.sheet("forget:${it.id}") } },
+                                    trailing = if (drive.selected) null else more, thumbnail = thumb)
+                                Rule()
+                            }
+                        }
+                    }
+                    if (entries.isEmpty() && folded.isEmpty() && !state.folderBusy) item {
+                        EmptyState(if (query.isEmpty()) "아직 책이 없어요." else "검색 결과가 없어요.",
+                            if (query.isEmpty()) "이 폴더에 책을 넣고 새로고침해 주세요." else "파일명이나 검색어를 확인해 주세요.")
                     }
                 }
+            }
+        }
+        if (selecting) {
+            Rule()
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                PaperButton("이동", "move_selection", Modifier.weight(1f), outlined = true, enabled = selected.isNotEmpty()) { finishSelection(true) }
+                PaperButton("휴지통으로", "trash_selection", Modifier.weight(1f), outlined = true,
+                    destructive = true, enabled = selected.isNotEmpty()) { finishSelection(false) }
             }
         }
     }
@@ -388,15 +504,16 @@ import java.util.Locale
     }
 }
 
-@Composable private fun GeneralSettingsScreen(vm: AppViewModel, app: AppPreferences, chooseFolder: () -> Unit) {
+@Composable private fun GeneralSettingsScreen(vm: AppViewModel, app: AppPreferences) {
     SettingsPage("일반 설정", "general_settings_screen", { vm.screen("settings") }, contentTag = "general_settings_options") {
         SettingsSection("앱 테마", Icons.Outlined.Palette, Modifier.testTag("theme_settings")) {
             ChoiceGroup(AppTheme.entries, app.theme, label = { when (it) { AppTheme.SYSTEM -> "기기 설정"; AppTheme.LIGHT -> "라이트"; AppTheme.DARK -> "다크" } },
                 tag = { "theme_$it" }) { vm.action { vm.prefs.setTheme(it) } }
         }
+        CompletionSetting(vm)
+        StorageSettings(vm, app)
         BackupSettings(vm)
         DriveSettings(vm)
-        StorageSettings(vm, app, chooseFolder)
     }
 }
 
@@ -556,32 +673,17 @@ import java.util.Locale
         Small("원본 파일은 기기의 폴더에 그대로 있습니다.")
     }
 }
-@Composable private fun StorageSettings(vm: AppViewModel, app: AppPreferences, chooseFolder: () -> Unit) {
-    val p = LocalPaper.current
-    var confirm by remember { mutableStateOf(false) }
+@Composable private fun StorageSettings(vm: AppViewModel, app: AppPreferences) {
     SettingsSection("폴더와 저장 공간", Icons.Outlined.FolderOpen, Modifier.testTag("storage_settings")) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().clickable(onClick = chooseFolder).testTag("settings_folder").heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("시작 폴더", fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(app.label.ifEmpty { "선택하지 않음" }, color = p.accent, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Icon(Icons.Outlined.ChevronRight, "시작 폴더 변경", Modifier.size(20.dp), tint = p.muted)
-            }
-            Small("앱을 새로 열 때 이 폴더에서 시작합니다.")
+        SettingsRow(Icons.Outlined.FolderOpen, "시작 폴더 관리", "${app.library.roots.size}개 연결됨", "settings_folder") {
+            vm.fileManager.show(FilePanel.Roots)
         }
         Rule()
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            PaperButton("읽기 캐시 정리", "clear_cache", Modifier.fillMaxWidth(), outlined = true, destructive = true, onClick = vm::clearCache)
-            Small("읽기 캐시와 폴더 미리보기를 정리합니다. 원본 파일과 독서 위치, 책갈피는 유지됩니다.")
+        SettingsRow(Icons.Outlined.DeleteOutline, "휴지통", "${app.library.trash.size}개 보관 중", "settings_trash") {
+            vm.fileManager.show(FilePanel.Trash)
         }
         Rule()
-        if (confirm) {
-            Small("폴더 연결을 해제할까요? 최근 읽기에 필요한 접근 권한과 독서 기록, 원본 파일은 유지됩니다.")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PaperButton("취소", "disconnect_cancel", Modifier.weight(1f), true, onClick = { confirm = false })
-                PaperButton("연결 해제 확인", "disconnect_confirm", Modifier.weight(1f), destructive = true, onClick = { confirm = false; vm.disconnect() })
-            }
-        } else PaperButton("폴더 연결 해제", "disconnect", Modifier.fillMaxWidth(), outlined = true, destructive = true, onClick = { confirm = true })
+        PaperButton("읽기 캐시 정리", "clear_cache", Modifier.fillMaxWidth(), outlined = true, destructive = true, onClick = vm::clearCache)
+        Small("읽기 캐시와 폴더 미리보기를 정리합니다. 원본 파일과 독서 위치, 책갈피는 유지됩니다.")
     }
 }

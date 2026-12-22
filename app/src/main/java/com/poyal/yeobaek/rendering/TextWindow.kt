@@ -18,6 +18,7 @@ internal data class TextViewport(
     val last: Int,
     val visibleStarts: List<Long>,
     val atEnd: Boolean,
+    val remainingPx: Int? = if (atEnd) 0 else null,
 ) {
     val line get() = block.layout.getLineForVerticalPosition(pixels.toFloat())
     val anchor get() = block.start + block.layout.getLineStart(line)
@@ -52,7 +53,9 @@ internal class TextWindow(val generation: String, val blocks: List<TextBlock>) {
             return TextViewport(blocks[index], offset.coerceAtLeast(0), first, blocks.lastIndex, starts, true)
         }
         return TextViewport(blocks[first], list.firstVisibleItemScrollOffset, first, last?.index ?: first,
-            starts, atEnd || !list.canScrollForward)
+            starts, atEnd || !list.canScrollForward,
+            if (last != null && last.index == blocks.lastIndex && last.offset < bodyHeight)
+                (last.offset + last.size - bodyHeight).coerceAtLeast(0) else null)
     }
 
     /** Caller owns a single prefetch coroutine and cancels it on seek/layout/book changes. */

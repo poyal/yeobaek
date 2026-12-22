@@ -51,3 +51,13 @@ fun readingProgressByBook(books: List<Book>, txt: List<ReadingPosition>, pdf: Li
         book.id to (progress ?: if (book.openedAt > 0) ReadingProgress.Unknown else ReadingProgress.Unread)
     }
 }
+
+/** Physical pixels below the content viewport. A hidden last page never counts. */
+internal fun withinReadingEnd(remainingPx: Float, limit: Int, lastVisible: Boolean): Boolean =
+    lastVisible && remainingPx.isFinite() && remainingPx <= limit.coerceAtLeast(0)
+
+internal fun canFoldEpisode(entry: DocumentEntry, book: Book?, progress: ReadingProgress?, series: Boolean): Boolean {
+    if (book == null || progress?.status != ReadingStatus.COMPLETED || series) return false
+    return if (entry.directory) book.format == "IMAGE_FOLDER"
+    else !entry.image && (entry.txt || entry.epub || entry.pdf || entry.archive)
+}

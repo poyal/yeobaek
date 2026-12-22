@@ -41,6 +41,8 @@ import kotlinx.coroutines.flow.*
 @Composable fun ReaderScreen(vm: AppViewModel, opened: OpenBook, prefs: TxtPreferences, modifier: Modifier = Modifier,
     list: LazyListState = key(opened.token) { rememberLazyListState() }) {
     val colors = readerColors(prefs.paper, LocalPaper.current)
+    val readerSettings by vm.settings.collectAsStateWithLifecycle()
+    val completionPx by rememberUpdatedState(readerSettings.completionPx)
     val chrome by vm.readerChrome.collectAsStateWithLifecycle()
     val menu by rememberUpdatedState(prefs.menuVisibility)
     val seek by vm.seek.collectAsStateWithLifecycle()
@@ -151,7 +153,7 @@ import kotlinx.coroutines.flow.*
                         val measured = snapshotFlow { replacement.viewport(list) }.filterNotNull().first()
                         anchor = measured.anchor
                         fraction = measured.fraction
-                        vm.position(anchor, key, fraction, retainedCompletion || measured.atEnd && next.last().end == opened.document.length)
+                        vm.position(anchor, key, fraction, retainedCompletion || measured.remainingPx?.let { it <= completionPx } == true && next.last().end == opened.document.length)
                     } else {
                         anchor = 0; fraction = 0f
                         vm.position(0, key, 0f, false)
@@ -200,7 +202,7 @@ import kotlinx.coroutines.flow.*
                         anchor = viewport.anchor
                         fraction = viewport.fraction
                         layoutKey = key
-                        val complete = retainedCompletion || (window.blocks.lastOrNull()?.end == opened.document.length && viewport.atEnd && opened.document.length > 0)
+                        val complete = retainedCompletion || (window.blocks.lastOrNull()?.end == opened.document.length && viewport.remainingPx?.let { it <= completionPx } == true && opened.document.length > 0)
                         val now = android.os.SystemClock.uptimeMillis()
                         if (now - lastLog >= 250 || lastBlock != viewport.block.start || anchor < previousAnchor && forwardIntent) {
                             diagnostics.record("position", "session=${opened.token} generation=${window.generation} block=${viewport.block.start} " +

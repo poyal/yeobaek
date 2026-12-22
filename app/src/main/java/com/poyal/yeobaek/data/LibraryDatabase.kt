@@ -134,6 +134,28 @@ abstract class LibraryDao {
     @Query("SELECT * FROM books WHERE id=:id") abstract suspend fun book(id: String): Book?
     @Query("SELECT * FROM books WHERE sourceKey=:key") abstract suspend fun source(key: String): Book?
     @Upsert abstract suspend fun putBook(book: Book)
+    @Query("UPDATE image_positions SET pageKey=:newKey WHERE pageKey=:oldKey")
+    protected abstract suspend fun moveImagePosition(oldKey: String, newKey: String)
+    @Query("UPDATE OR IGNORE image_bookmarks SET pageKey=:newKey WHERE pageKey=:oldKey")
+    protected abstract suspend fun moveImageBookmark(oldKey: String, newKey: String)
+    @Query("SELECT pageKey FROM image_positions UNION SELECT pageKey FROM image_bookmarks")
+    protected abstract suspend fun referencedPages(): List<String>
+    @Transaction open suspend fun relocate(books: List<Book>, pages: Map<String, String>) {
+        for (book in books) {
+            val detached = source(book.sourceKey)
+            if (detached != null && detached.id != book.id) {
+                // Keep stale records recoverable without attaching them to the new occupant.
+                putBook(detached.copy(sourceKey = "detached:" + detached.id))
+            }
+            putBook(book)
+        }
+        if (pages.isEmpty()) return
+        for (oldKey in referencedPages()) {
+            val newKey = pages[oldKey] ?: continue
+            moveImagePosition(oldKey, newKey)
+            moveImageBookmark(oldKey, newKey)
+        }
+    }
     @Query("SELECT * FROM positions WHERE bookId=:id AND version=:version") abstract suspend fun position(id: String, version: String): ReadingPosition?
     @Query("SELECT * FROM positions") abstract fun observePositions(): Flow<List<ReadingPosition>>
     @Upsert protected abstract suspend fun putPosition(position: ReadingPosition)

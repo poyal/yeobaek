@@ -68,6 +68,7 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
     val p = LocalPaper.current
     val density = LocalDensity.current
     val nativeMenu by rememberUpdatedState(prefs.menuVisibility)
+    val readerSettings by vm.settings.collectAsStateWithLifecycle()
     val chrome by vm.readerChrome.collectAsStateWithLifecycle()
     var endTop by remember(opened.token) { mutableStateOf<Int?>(null) }
     val endVisible by remember(opened.token) { derivedStateOf { endTop != null } }
@@ -90,6 +91,7 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
                 native.configure(prefs, imageBackground(prefs, p).toArgb()); native.open(opened.source, locator)
                 view = native
             } }, modifier = Modifier.fillMaxSize().clipToBounds().testTag("image_body"), onRelease = { it.dispose() }, update = { native ->
+                native.completionPx = readerSettings.completionPx
                 if (zoomReset != consumedZoomReset) { native.resetZoom(); consumedZoomReset = zoomReset }
                 native.setContentInsets(headerHeight, footerHeight, actionHeight)
                 native.configure(prefs, imageBackground(prefs, p).toArgb())

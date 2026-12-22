@@ -64,9 +64,23 @@ class PdfViewTest {
             }
             compose.waitUntil(10_000) { ready }
             compose.runOnIdle {
+                // Clamp to the end, then reduce the content viewport without moving its top.
+                view.move(PdfLocator(doc.pages.lastIndex, y = 1f, zoom = 4f))
+                val end = view.locator()
+                assertTrue(end.completed)
+                for (limit in listOf(0, 75, 100)) {
+                    view.completionPx = limit
+                    for (remaining in listOf(101, 100, 99, 76, 75, 74, 1, 0)) {
+                        view.setContentInsets(0, remaining)
+                        assertEquals("limit=$limit remaining=$remaining", remaining <= limit, view.locator().completed)
+                        assertEquals(end.y, view.locator().y, .001f)
+                    }
+                }
                 view.move(PdfLocator(2))
                 assertEquals(2, view.locator().page)
-                view.move(PdfLocator(0, .12f, .25f, 2f))
+                view.move(PdfLocator(0, .12f, .25f, 2f, completed = true))
+                // A saved completion flag is independent from the page anchor.
+                assertEquals(0, view.locator().page)
                 assertEquals(.25f, view.locator().y, .01f)
                 assertEquals(.12f, view.locator().x, .01f)
                 view.configure(PdfPreferences(inverted = true, spacing = 24f, doubleTapZoom = true), android.graphics.Color.BLACK)

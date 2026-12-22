@@ -153,7 +153,7 @@ class PdfDocumentView(context: Context) : View(context) {
         val value = pendingLocator ?: return
         if (starts.isEmpty()) return
         val p = value.constrained(starts.size)
-        scroll = if (p.completed) maxScroll() else (starts[p.page] + heights[p.page] * p.y).coerceIn(0f, maxScroll())
+        scroll = (starts[p.page] + heights[p.page] * p.y).coerceIn(0f, maxScroll())
         pan = if (widths[p.page] > width) (p.x * widths[p.page] / (widths[p.page] - width)).coerceIn(0f, 1f) else 0f
         pendingLocator = null
     }
@@ -169,12 +169,14 @@ class PdfDocumentView(context: Context) : View(context) {
         return if (found >= 0) found else (-found - 2).coerceIn(starts.indices)
     }
     private fun left(page: Int) = if (widths[page] <= width) (width - widths[page]) / 2 else -pan * (widths[page] - width)
+    var completionPx = 100
     fun locator(): PdfLocator {
         if (starts.isEmpty()) return pendingLocator ?: PdfLocator()
         val readingScroll = min(scroll, contentEndScroll())
         val page = pageAt(readingScroll)
         return PdfLocator(page, (-left(page) / widths[page]).coerceAtLeast(0f), ((readingScroll - starts[page]) / heights[page]).coerceIn(0f, 1f), zoom,
-            total <= contentHeight || scroll >= contentEndScroll() - 1)
+            com.poyal.yeobaek.data.withinReadingEnd(total - (scroll + contentHeight), completionPx,
+                starts.last() < scroll + contentHeight && starts.lastIndex !in failed))
     }
     private fun changed() {
         visibleTiles = emptySet()

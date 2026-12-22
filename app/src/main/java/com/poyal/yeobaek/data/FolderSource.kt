@@ -50,6 +50,7 @@ private class DriveDocuments(private val drive: DriveLibrary) : DocumentSource {
 class FolderSource internal constructor(resolver: ContentResolver, drive: DriveLibrary?) {
     constructor(resolver: ContentResolver) : this(resolver, null)
     private val device = SafDocuments(resolver)
+    @Volatile var trashKeys: Set<String> = emptySet()
     private val remote = drive?.let(::DriveDocuments)
     private fun source(uri: String): DocumentSource =
         if (uri.startsWith(PREFIX)) remote ?: invalidFolder() else device
@@ -59,8 +60,12 @@ class FolderSource internal constructor(resolver: ContentResolver, drive: DriveL
     fun checkFolder(uri: Uri, checkActive: () -> Unit) = device.checkFolder(uri, checkActive)
     fun list(tree: String, parentId: String, checkActive: () -> Unit = {}) =
         sortEntries(children(tree, parentId, checkActive), FolderSort.NAME)
+    internal fun rawChildren(parent: DocumentEntry) = device.children(parent.uri, parent.id) {}
     internal fun children(tree: String, parentId: String, checkActive: () -> Unit) =
-        source(tree).children(tree, parentId, checkActive)
+        source(tree).children(tree, parentId, checkActive).let { entries ->
+            val hidden = trashKeys
+            if (hidden.isEmpty()) entries else entries.filterNot { it.directory && key(it.uri) in hidden }
+        }
     internal fun hasImages(folder: DocumentEntry, checkActive: () -> Unit) =
         source(folder.uri).hasImages(folder, checkActive)
     fun parentPath(uri: String, knownPath: List<DocumentEntry>, checkActive: () -> Unit = {}) =
@@ -69,6 +74,7 @@ class FolderSource internal constructor(resolver: ContentResolver, drive: DriveL
         if (bookUri.startsWith(PREFIX)) parentPath(bookUri, emptyList()).lastOrNull()?.takeIf { key(it.uri) == parentKey }
         else device.recordedParent(bookUri, parentKey)
     fun persistRead(uri: Uri) = device.persistRead(uri)
+    fun persistFolder(uri: Uri) = device.persistFolder(uri)
     fun releaseUnused(home: String, books: List<String>) = device.releaseUnused(home, books.filterNot { it.startsWith(PREFIX) })
     suspend fun localFile(entry: DocumentEntry) = source(entry.uri).localFile(entry)
     fun open(uri: String) = device.open(uri)
@@ -175,6 +181,13 @@ private class SafDocuments(private val resolver: ContentResolver) : DocumentSour
     }
     fun persistRead(uri: Uri) = resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
 
+    fun persistFolder(uri: Uri) {
+        try {
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        } catch (_: SecurityException) {
+            persistRead(uri)
+        }
+    }
     fun releaseUnused(home: String, books: List<String>) {
         val required = mutableSetOf(home)
         for (book in books) {
@@ -185,8 +198,10 @@ private class SafDocuments(private val resolver: ContentResolver) : DocumentSour
             }
         }
         for (grant in resolver.persistedUriPermissions) {
-            if (grant.isReadPermission && grant.uri.toString() !in required) {
-                try { resolver.releasePersistableUriPermission(grant.uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            if (grant.uri.toString() !in required) {
+                val flags = (if (grant.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+                    (if (grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
+                try { resolver.releasePersistableUriPermission(grant.uri, flags) }
                 catch (_: SecurityException) { /* The provider already revoked this grant. */ }
             }
         }

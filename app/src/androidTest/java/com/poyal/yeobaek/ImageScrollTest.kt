@@ -192,6 +192,43 @@ class ImageScrollTest {
 
     @Test fun fastDragShowsPreparedSectionsOfTallFolderImage() = checkFirstFrame(tallFolderImage = true)
 
+    @Test fun lastMeasuredImageUsesPhysicalPixelBoundary() {
+        openScrollFixture(tallFolderImage = true)
+        compose.runOnIdle {
+            val height = view.width * 16f
+            for (limit in listOf(0, 75, 100)) {
+                view.completionPx = limit
+                for (remaining in listOf(101, 100, 99, 76, 75, 74, 1, 0)) {
+                    view.move(ImageLocator(y = (height - view.height - remaining) / height))
+                    assertEquals("limit=$limit remaining=$remaining", remaining <= limit, view.locator().completed)
+                }
+            }
+        }
+    }
+
+    @Test fun nearEndCompletesWithoutScrollingToTheFooter() {
+        openScrollFixture(tallFolderImage = true)
+        compose.runOnIdle {
+            val height = view.width * 16f
+            val at = (height - view.height - 80f) / height
+            var footer: Int? = null
+            view.onEndActionTop = { footer = it }
+            view.move(ImageLocator(y = at))
+            scan(.5f)
+            val saved = view.locator()
+            assertTrue(saved.completed)
+            assertEquals(at, saved.y, .001f)
+            assertNull(footer)
+            view.move(saved)
+            assertEquals(at, view.locator().y, .001f)
+            view.completionPx = 0
+            assertFalse(view.locator().completed)
+            view.completionPx = 100
+            view.move(ImageLocator(y = at - 30f / height))
+            assertFalse(view.locator().completed)
+        }
+    }
+
     @Test fun tallLastPageRequiresReachingTheBottomInBothModes() {
         openScrollFixture(tallFolderImage = true)
         compose.runOnIdle {

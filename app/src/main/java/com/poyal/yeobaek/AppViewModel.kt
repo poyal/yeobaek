@@ -68,9 +68,9 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
     private var pendingGrant: Pair<String, Uri>? = null
 
     private suspend fun releaseUnusedGrants() {
-        val tree = prefs.app.first().tree
-        val recent = dao.recentUris()
-        withContext(Dispatchers.IO) { folders.releaseUnused(tree, recent) }
+        val library = prefs.app.first().library
+        val required = library.roots.map { it.tree } + library.trash.map { it.bucket.uri } + dao.recentUris()
+        withContext(Dispatchers.IO) { folders.releaseUnused("", required) }
     }
 
     private suspend fun activateBook(book: Book): Long = grants.withLock {
@@ -89,6 +89,16 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
 
     private val store = container.texts
     val app = prefs.app.stateIn(viewModelScope, SharingStarted.Eagerly, AppPreferences())
+    internal val fileManager = FileManager(
+        viewModelScope, LibraryFiles(application.contentResolver, folders, prefs, dao, container.readerSettings),
+        grants, ::message
+    ) {
+        metadataCache.evictAll()
+        recentHistory.clear()
+        grants.withLock { releaseUnusedGrants() }
+        folderBooks.clear()
+        refresh(false)
+    }
     private val imageStore = ImageStore(File(application.noBackupFilesDir, "reader-cache"))
     val imageReader = ImageReaderController(viewModelScope, dao, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
     private val pdfEngine = PdfEngine(application)
@@ -97,8 +107,9 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
     private val epubEngine = EpubEngine(application)
     val epubReader = EpubReaderController(viewModelScope, dao, application.cacheDir, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
     val pdfReader = PdfReaderController(viewModelScope, dao, application.cacheDir, ::activateBook) { message -> _ui.update { it.copy(error = message) } }
-    private val openedBooks = combine(dao.observeBooks(), drive.options.map { it.root }.distinctUntilChanged()) { rows, root ->
-        rows.filter { !it.uri.startsWith(PREFIX) || root?.contains(it.uri) == true }
+    private val openedBooks = combine(dao.observeBooks(), drive.options.map { it.root }.distinctUntilChanged(),
+        prefs.app.map { it.library.trash.flatMap { item -> item.hiddenBooks }.toSet() }.distinctUntilChanged()) { rows, root, hidden ->
+        rows.filter { it.id !in hidden && (!it.uri.startsWith(PREFIX) || root?.contains(it.uri) == true) }
     }.distinctUntilChanged().flowOn(Dispatchers.Default)
         .shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
     val books = openedBooks.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -222,7 +233,44 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
         action { settingsStore.update { it.copy(crops = if (crop == null) it.crops - key else it.crops + (key to crop)) } }
     }
     fun setFolderSort(value: FolderSort) = action {
-        settingsStore.update { it.copy(sort = value, explicitFields = it.explicitFields + "sort") }
+        val key = ui.value.path.lastOrNull()?.let { entryKey(it.uri) } ?: return@action
+        settingsStore.update { it.copy(folderSorts = it.folderSorts + (key to value)) }
+    }
+    fun foldCompleted(value: Boolean) = action {
+        val key = ui.value.path.lastOrNull()?.let { entryKey(it.uri) } ?: return@action
+        settingsStore.update { it.copy(foldCompleted = it.foldCompleted + (key to value)) }
+    }
+    fun setCompletionPx(value: Int) = action {
+        require(value >= 0)
+        settingsStore.update { it.copy(completionPx = value, explicitFields = it.explicitFields + "completionPx") }
+    }
+    fun favorite(path: List<DocumentEntry>) = action {
+        val entry = path.last()
+        if (entry.uri.startsWith(PREFIX)) return@action
+        prefs.updateLibrary { library ->
+            val others = library.favorites.filterNot { entryKey(it.path.last().uri) == entryKey(entry.uri) }
+            library.copy(favorites = if (others.size < library.favorites.size) others else others + LibraryPath(path))
+        }
+    }
+    fun openPath(path: List<DocumentEntry>) {
+        screen("folder")
+        navigate(path, path.last())
+    }
+    fun openRoot(tree: String) = action {
+        if (drive.options.value.selected) {
+            remotePath = ui.value.path
+            drive.select(false)
+        }
+        resetListing()
+        screen("folder")
+        loadRoot(tree)
+    }
+    fun libraryHome() {
+        if (!drive.options.value.selected) {
+            resetListing()
+            localPath = emptyList()
+        }
+        screen("folder")
     }
     fun entryKey(uri: String) = folders.key(uri)
 
@@ -262,10 +310,11 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
             try { backups.recover() } catch (_: Exception) { _ui.update { it.copy(error = "중단된 백업 복원을 완료하지 못했습니다. 저장 공간을 확인해 주세요.") } }
             grants.withLock { releaseUnusedGrants() }
             val preferences = prefs.app.first()
+            folders.trashKeys = preferences.library.trash.map { entryKey(it.bucket.uri) }.toSet()
             drive.ready.await()
             val remote = drive.options.value
             if (remote.selected && remote.root != null) loadRoot(remote.root.uri)
-            else if (preferences.tree.isNotEmpty()) loadRoot(preferences.tree)
+            else preferences.library.roots.singleOrNull()?.let { loadRoot(it.tree) }
             val candidate = dao.session()?.bookId?.let { dao.book(it) }
             if (candidate != null && !externalLaunch && remote.visible(candidate)) {
                 try {
@@ -346,6 +395,7 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
     }
     fun info(entry: DocumentEntry?) { _ui.update { it.copy(info = entry, sheet = if (entry != null) "info" else null) } }
     private fun message(e: Exception) = when (e) {
+        is LibraryProblem -> e.message.orEmpty()
         is DriveError -> e.message ?: "Google Drive를 확인해 주세요."
         is SecurityException -> "폴더 접근 권한이 없습니다. 시작 폴더를 다시 연결해 주세요."
         is java.io.FileNotFoundException -> "파일이나 폴더를 찾을 수 없습니다. 위치를 확인하고 다시 연결해 주세요."
@@ -364,7 +414,7 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
                 val entry = withContext(Dispatchers.IO) { folders.checkFolder(uri) { ensureActive() } }
                 grants.withLock {
                     withContext(NonCancellable + Dispatchers.IO) {
-                        folders.persistRead(uri)
+                        folders.persistFolder(uri)
                         try { prefs.setFolder(uri.toString(), entry.name) } finally { releaseUnusedGrants() }
                     }
                 }
@@ -372,7 +422,7 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
                 drive.select(false)
                 localPath = emptyList()
                 folderBooks.clear()
-                _ui.update { it.copy(path = listOf(entry), folderError = null, screen = "folder") }
+                _ui.update { it.copy(path = listOf(entry), entries = emptyList(), folderError = null, screen = "folder", showAll = false) }
                 queryFolder(uri.toString(), entry)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { _ui.update { it.copy(error = message(e)) } }
@@ -388,7 +438,7 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
     private fun resetListing() {
         folderJob?.cancel()
         folderBooks.clear()
-        _ui.update { it.copy(path = emptyList(), entries = emptyList(), folderBusy = false, folderError = null, sheet = null) }
+        _ui.update { it.copy(path = emptyList(), entries = emptyList(), folderBusy = false, folderError = null, sheet = null, showAll = false) }
     }
     fun switchStorage(remote: Boolean) = action {
         if (remote == drive.options.value.selected || drive.busy.value || ui.value.hasReader) return@action
@@ -396,7 +446,7 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
         resetListing()
         drive.select(remote)
         val path = if (remote) remotePath else localPath
-        val root = if (remote) drive.options.value.root?.uri else prefs.app.first().tree
+        val root = if (remote) drive.options.value.root?.uri else prefs.app.first().library.roots.singleOrNull()?.tree
         if (path.isNotEmpty()) navigate(path, path.last())
         else if (!root.isNullOrEmpty()) loadRoot(root)
     }
@@ -412,7 +462,7 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
         val root = drive.options.value.root
         if (root != null) loadRoot(root.uri)
         else if (localPath.isNotEmpty()) navigate(localPath, localPath.last())
-        else prefs.app.first().tree.takeIf { it.isNotBlank() }?.let(::loadRoot)
+        else prefs.app.first().library.roots.singleOrNull()?.let { loadRoot(it.tree) }
     }
     private fun loadRoot(tree: String) {
         folderJob?.cancel()
@@ -436,12 +486,13 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
         }
         currentCoroutineContext().ensureActive()
         recentHistory.rememberListing(entry, entries)
-        _ui.update { it.copy(entries = entries, folderError = null, folderRevision = it.folderRevision + 1) }
+        _ui.update { it.copy(entries = entries, folderError = null, folderRevision = it.folderRevision + 1,
+            showAll = it.showAll && it.path.lastOrNull()?.uri == entry.uri) }
     }
     fun refresh(force: Boolean = true) {
         if (force) drive.invalidate()
         folderBooks.clear(keepProgress = true)
-        val root = if (drive.options.value.selected) drive.options.value.root?.uri else app.value.tree
+        val root = if (drive.options.value.selected) drive.options.value.root?.uri else null
         val entry = ui.value.path.lastOrNull() ?: return if (!root.isNullOrBlank()) loadRoot(root) else Unit
         navigate(ui.value.path, entry)
     }
@@ -456,6 +507,7 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
     }
     fun up() {
         if (ui.value.path.size > 1) { val path = ui.value.path.dropLast(1); navigate(path, path.last()) }
+        else if (!drive.options.value.selected) libraryHome()
     }
     private fun navigate(path: List<DocumentEntry>, entry: DocumentEntry) {
         folderJob?.cancel()
@@ -467,12 +519,15 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
             finally { _ui.update { it.copy(folderBusy = false) } }
         }
     }
-    fun disconnect() = action {
+    fun disconnect(tree: String = app.value.tree) = action {
         localPath = emptyList()
         cancelOpen()
         folderJob?.cancelAndJoin()
         grants.withLock {
-            prefs.setFolder("", "")
+            prefs.updateLibrary { library ->
+                library.copy(roots = library.roots.filterNot { it.tree == tree },
+                    favorites = library.favorites.filterNot { treeUri(it.path.first()) == tree })
+            }
             releaseUnusedGrants()
         }
         recentHistory.background()
@@ -524,6 +579,10 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
         }
     }
     fun openBook(book: Book) {
+        if (book.sourceKey.startsWith("detached:")) {
+            _ui.update { it.copy(error = "원본 파일을 다시 연결해 주세요.", missingBook = book) }
+            return
+        }
         val request = ++entryRequest
         viewModelScope.launch {
             try {
@@ -897,7 +956,7 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
                 withContext(Dispatchers.IO) {
                     val path = folders.parentPath(book.uri, knownPath) { ensureActive() }
                     val parent = path.lastOrNull()
-                    val entries = if (parent == null) emptyList() else sortEntries(folders.list(parent.uri, parent.id) { ensureActive() }, settings.value.sort)
+                    val entries = if (parent == null) emptyList() else sortEntries(folders.list(parent.uri, parent.id) { ensureActive() }, settings.value.sortFor(entryKey(parent.uri)))
                     val current = folders.info(book.uri)
                     val next = nextReadingEntry(entries, current.id) { folder ->
                         folderBooks.containsImages(folder) { ensureActive() }

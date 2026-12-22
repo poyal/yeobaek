@@ -1,6 +1,8 @@
 package com.poyal.yeobaek.data
 
 import android.content.Context
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.map
@@ -15,8 +17,28 @@ private val Context.imageStore by preferencesDataStore("image_preferences")
 enum class MenuVisibility { TAP, ALWAYS }
 enum class AppTheme { SYSTEM, LIGHT, DARK }
 enum class TxtPaper { FOLLOW_APP, LIGHT, SEPIA, DARK }
-@kotlinx.serialization.Serializable
-data class AppPreferences(val theme: AppTheme = AppTheme.SYSTEM, val tree: String = "", val label: String = "")
+@Serializable data class LibraryRoot(val tree: String, val name: String)
+@Serializable data class LibraryPath(val path: List<DocumentEntry>)
+@Serializable data class TrashItem(
+    val original: DocumentEntry,
+    val parent: LibraryPath,
+    val bucket: DocumentEntry,
+    val stored: DocumentEntry? = null,
+    val bytes: Long?,
+    val moved: Boolean = false,
+    val hiddenBooks: Set<String> = emptySet(),
+    val savedFavorites: List<LibraryPath> = emptyList(),
+    val inventoryDigest: String? = null,
+)
+@Serializable data class LibraryFolders(
+    val roots: List<LibraryRoot> = emptyList(),
+    val favorites: List<LibraryPath> = emptyList(),
+    val trash: List<TrashItem> = emptyList(),
+)
+@Serializable data class AppPreferences(
+    val theme: AppTheme = AppTheme.SYSTEM, val tree: String = "", val label: String = "",
+    val library: LibraryFolders = LibraryFolders(),
+)
 @kotlinx.serialization.Serializable
 data class TxtPreferences(val font: TxtFont = TxtFont.NOTO_SERIF, val size: Float = 18f, val line: Float = 1.85f, val margin: Float = 24f, val paper: TxtPaper = TxtPaper.FOLLOW_APP, val menuVisibility: MenuVisibility = MenuVisibility.TAP)
 enum class PdfFit { WIDTH, PAGE }
@@ -73,13 +95,39 @@ class Preferences(private val context: Context) {
     suspend fun setPdfInverted(value: Boolean) { context.pdfStore.edit { it[pdfInverted] = value } }
     suspend fun setPdfCanvas(value: PdfCanvas) { context.pdfStore.edit { it[pdfCanvas] = value.name } }
     suspend fun resetPdf() { context.pdfStore.edit { it.clear() } }
-    val app = context.appStore.data.map { p -> AppPreferences(
-        runCatching { AppTheme.valueOf(p[theme] ?: "SYSTEM") }.getOrDefault(AppTheme.SYSTEM), p[tree] ?: "", p[label] ?: "") }
+    private val libraryKey = stringPreferencesKey("library_folders")
+    private val json = Json { ignoreUnknownKeys = true }
+    private fun library(p: androidx.datastore.preferences.core.Preferences): LibraryFolders {
+        p[libraryKey]?.let { return json.decodeFromString<LibraryFolders>(it) }
+        val legacy = p[tree]?.takeIf(String::isNotBlank) ?: return LibraryFolders()
+        return LibraryFolders(roots = listOf(LibraryRoot(legacy, p[label].orEmpty())))
+    }
+    val app = context.appStore.data.map { p ->
+        val data = library(p)
+        val first = data.roots.firstOrNull()
+        AppPreferences(runCatching { AppTheme.valueOf(p[theme] ?: "SYSTEM") }.getOrDefault(AppTheme.SYSTEM),
+            first?.tree.orEmpty(), first?.name.orEmpty(), data)
+    }
+    suspend fun updateLibrary(change: (LibraryFolders) -> LibraryFolders) {
+        context.appStore.edit { p ->
+            val next = change(library(p))
+            p[libraryKey] = json.encodeToString(next)
+            p[tree] = next.roots.firstOrNull()?.tree.orEmpty()
+            p[label] = next.roots.firstOrNull()?.name.orEmpty()
+        }
+    }
     val txt = context.txtStore.data.map { p -> TxtPreferences(
         TxtFont.fromPreferences(p[font], p[serif]), (p[size] ?: 18f).coerceIn(14f, 32f), (p[line] ?: 1.85f).coerceIn(1.3f, 2.1f),
         (p[margin] ?: 24f).coerceIn(16f, 40f), runCatching { TxtPaper.valueOf(p[paper] ?: "FOLLOW_APP") }.getOrDefault(TxtPaper.FOLLOW_APP)) }
     suspend fun setTheme(value: AppTheme) { context.appStore.edit { it[theme] = value.name } }
-    suspend fun setFolder(uri: String, name: String) { context.appStore.edit { it[tree] = uri; it[label] = name } }
+    suspend fun setFolder(uri: String, name: String) = updateLibrary { library ->
+        val roots = when {
+            uri.isBlank() -> emptyList()
+            library.roots.any { it.tree == uri } -> library.roots.map { if (it.tree == uri) it.copy(name = name) else it }
+            else -> library.roots + LibraryRoot(uri, name)
+        }
+        library.copy(roots = roots)
+    }
     suspend fun setFont(value: TxtFont) { context.txtStore.edit { it[font] = value.name } }
     suspend fun setSize(value: Float) { context.txtStore.edit { it[size] = value.coerceIn(14f, 32f) } }
     suspend fun setLine(value: Float) { context.txtStore.edit { it[line] = value.coerceIn(1.3f, 2.1f) } }

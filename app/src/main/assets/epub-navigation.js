@@ -62,6 +62,16 @@
                 'overflow:hidden!important;pointer-events:none!important;';
         }
     }
+    // Keep the real chapter boundary separate from the configurable completion threshold.
+    function withinEnd() {
+        const e = root();
+        const horizontal = verticalText();
+        const scale = config.viewportHeight / Math.max(1, innerHeight);
+        const remaining = slot ? slot.getBoundingClientRect().top - innerHeight :
+            horizontal ? e.scrollWidth - Math.abs(e.scrollLeft) - e.clientWidth :
+                e.scrollHeight - e.scrollTop - e.clientHeight;
+        return remaining * scale <= config.completionPx;
+    }
     function report() {
         frame = 0;
         const e = root();
@@ -86,7 +96,7 @@
                 ? Math.abs(e.scrollLeft) + e.clientWidth >= e.scrollWidth - 2
                 : e.scrollTop + e.clientHeight >= e.scrollHeight - 2;
         }
-        const value = JSON.stringify({ atEnd, top, horizontal, outlineIndex: selected });
+        const value = JSON.stringify({ atEnd, complete: withinEnd(), top, horizontal, outlineIndex: selected });
         if (value !== last) {
             last = value;
             YeobaekNavigation.report(value);
@@ -116,6 +126,7 @@
             }
             return { selector: path.join(' > '), text: element.textContent.trim().slice(0, 256) };
         },
+        withinEnd,
         atEnd() { return slot ? slot.getBoundingClientRect().top <= innerHeight + 2 :
             verticalText() ? Math.abs(root().scrollLeft) + root().clientWidth >= root().scrollWidth - 2 :
                 root().scrollTop + root().clientHeight >= root().scrollHeight - 2; }
