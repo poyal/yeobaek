@@ -27,8 +27,8 @@ android {
         applicationId = "com.poyal.yeobaek"
         minSdk = 30
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.2.0"
+        versionCode = 26
+        versionName = "1.2.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

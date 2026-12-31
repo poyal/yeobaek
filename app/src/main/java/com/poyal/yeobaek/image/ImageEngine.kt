@@ -13,60 +13,118 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** A distinct isolated binding makes cancel/timeout safe even while another book is still open. */
 class ImageEngine(private val context: Context) {
-    private val instance = "image" + UUID.randomUUID().toString().replace("-", "")
     private val lock = Mutex()
-    private val pending = ConcurrentHashMap<Int, CancellableContinuation<Bundle>>()
     private val serial = AtomicInteger()
-    private var remote: Messenger? = null
-    private var connecting: CompletableDeferred<Messenger>? = null
-    private var bound = false
-    @Volatile private var closed = false
-    @Suppress("DEPRECATION")
-    private val replies = Messenger(Handler(Looper.getMainLooper()) { message ->
-        val data = message.data
-        val waiter = pending.remove(message.arg1)
-        if (waiter == null) data.getParcelable<SharedMemory>("pixels")?.close()
-        else waiter.resume(data) { _, result, _ -> result.getParcelable<SharedMemory>("pixels")?.close() }
-        true
-    })
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            val service = Messenger(binder)
-            if (closed) { runCatching { service.send(Message.obtain(null, ImageProtocol.STOP)) }; return }
-            remote = service; connecting?.complete(service)
-        }
-        override fun onServiceDisconnected(name: ComponentName) = close()
-        override fun onBindingDied(name: ComponentName) = close()
-        override fun onNullBinding(name: ComponentName) = close()
-    }
-    internal suspend fun request(command: Int, input: Bundle = Bundle(), timeout: Long = 60_000): Bundle = lock.withLock {
-        if (closed) throw ImageFailure("이미지 처리 연결이 끊겼습니다. 문서를 닫고 다시 열어 주세요.")
-        try {
-            withTimeout(timeout) {
-                val service = remote ?: withContext(Dispatchers.Main.immediate) {
-                    connecting = CompletableDeferred()
-                    bound = context.bindIsolatedService(Intent(context, ImageWorkerService::class.java), Context.BIND_AUTO_CREATE,
-                        instance, context.mainExecutor, connection)
-                    if (!bound) throw ImageFailure("이미지 뷰어를 시작하지 못했습니다.")
-                    connecting!!.await()
-                }
-                val id = serial.incrementAndGet()
-                val output = suspendCancellableCoroutine<Bundle> { waiter ->
-                    pending[id] = waiter; waiter.invokeOnCancellation { pending.remove(id, waiter) }
-                    try { service.send(Message.obtain(null, command, id, 0).apply { data = input; replyTo = replies }) }
-                    catch (e: RemoteException) { pending.remove(id, waiter); waiter.resumeWith(Result.failure(ImageFailure("이미지 처리 연결이 끊겼습니다."))) }
-                }
-                output.getString("error")?.let { throw ImageFailure(it) }
-                output
+    private var worker: Worker? = null
+    private var archiveFile: File? = null
+    private var closed = false
+
+    private class Disconnected : Exception()
+
+    // Each binding owns its replies. A late disconnect cannot affect its replacement.
+    private inner class Worker : ServiceConnection {
+        private val connecting = CompletableDeferred<Messenger>()
+        private val pending = ConcurrentHashMap<Int, CancellableContinuation<Bundle>>()
+        private var remote: Messenger? = null
+        @Volatile var stopped = false
+            private set
+        var archiveOpen = false
+
+        @Suppress("DEPRECATION")
+        private val replies = Messenger(Handler(Looper.getMainLooper()) { message ->
+            val data = message.data
+            val waiter = pending.remove(message.arg1)
+            if (waiter == null) data.getParcelable<SharedMemory>("pixels")?.close()
+            else waiter.resume(data) { _, result, _ -> result.getParcelable<SharedMemory>("pixels")?.close() }
+            true
+        })
+
+        fun bind() {
+            val instance = "image" + UUID.randomUUID().toString().replace("-", "")
+            if (!context.bindIsolatedService(Intent(context, ImageWorkerService::class.java), Context.BIND_AUTO_CREATE,
+                    instance, context.mainExecutor, this)) {
+                stop()
+                throw ImageFailure("이미지 뷰어를 시작하지 못했습니다.")
             }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive(); close()
-            throw ImageFailure("이미지 준비 시간이 초과되었습니다. 파일 상태를 확인하고 다시 열어 주세요.")
+        }
+
+        @Synchronized override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (stopped) return
+            val service = Messenger(binder)
+            remote = service
+            connecting.complete(service)
+        }
+        override fun onServiceDisconnected(name: ComponentName) = stop()
+        override fun onBindingDied(name: ComponentName) = stop()
+        override fun onNullBinding(name: ComponentName) = stop()
+
+        fun stop() {
+            val service = synchronized(this) {
+                if (stopped) return
+                stopped = true
+                remote
+            }
+            runCatching { service?.send(Message.obtain(null, ImageProtocol.STOP)) }
+            runCatching { context.unbindService(this) }
+            connecting.completeExceptionally(Disconnected())
+            pending.entries.forEach { (id, waiter) ->
+                if (pending.remove(id, waiter)) waiter.resumeWith(Result.failure(Disconnected()))
+            }
+        }
+
+        suspend fun request(command: Int, input: Bundle = Bundle(), timeout: Long = 60_000): Bundle {
+            try {
+                return withTimeout(timeout) {
+                    val service = connecting.await()
+                    val id = serial.incrementAndGet()
+                    val output = suspendCancellableCoroutine<Bundle> { waiter ->
+                        pending[id] = waiter
+                        waiter.invokeOnCancellation { pending.remove(id, waiter) }
+                        try {
+                            if (stopped) throw DeadObjectException()
+                            service.send(Message.obtain(null, command, id, 0).apply { data = input; replyTo = replies })
+                        } catch (_: RemoteException) {
+                            if (pending.remove(id, waiter)) waiter.resumeWith(Result.failure(Disconnected()))
+                        }
+                    }
+                    output.getString("error")?.let { throw ImageFailure(it) }
+                    output
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                stop()
+                throw ImageFailure("이미지 준비 시간이 초과되었습니다. 파일 상태를 확인하고 다시 시도해 주세요.")
+            }
+        }
+
+        suspend fun openArchive(file: File) {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use {
+                request(ImageProtocol.OPEN, Bundle().apply { putParcelable("file", it) })
+            }
+            archiveOpen = true
         }
     }
+
+    @Synchronized private fun currentWorker(): Worker {
+        if (closed) throw ImageFailure("이미지 문서가 닫혔습니다.")
+        return worker?.takeUnless { it.stopped } ?: Worker().also { it.bind(); worker = it }
+    }
+
+    // Retry a complete operation once, with fresh descriptors and a fresh isolated service.
+    private suspend fun <T> withWorker(block: suspend Worker.() -> T): T = lock.withLock {
+        repeat(2) {
+            currentCoroutineContext().ensureActive()
+            val active = currentWorker()
+            try { return@withLock active.block() }
+            catch (_: Disconnected) { active.stop() }
+        }
+        throw ImageFailure("이미지 처리 연결을 복구하지 못했습니다. 다시 시도해 주세요.")
+    }
+
     @Suppress("DEPRECATION")
-    suspend fun archive(file: File, progress: (String) -> Unit): List<ImagePage> {
-        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { request(ImageProtocol.OPEN, Bundle().apply { putParcelable("file", it) }) }
+    suspend fun archive(file: File, progress: (String) -> Unit): List<ImagePage> = withWorker {
+        openArchive(file)
+        archiveFile = file
         val pages = ArrayList<ImagePage>()
         do {
             currentCoroutineContext().ensureActive()
@@ -77,15 +135,17 @@ class ImageEngine(private val context: Context) {
             }
             progress("압축 목록 확인 중 · ${batch.getInt("listed")}개")
         } while (!batch.getBoolean("done"))
-        return pages
+        pages
     }
-    suspend fun extract(index: Int, file: File) {
+    suspend fun extract(index: Int, file: File) = withWorker {
+        if (!archiveOpen) openArchive(requireNotNull(archiveFile))
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE or ParcelFileDescriptor.MODE_WRITE_ONLY).use { fd ->
             request(ImageProtocol.EXTRACT, Bundle().apply { putInt("index", index); putParcelable("output", fd) }, 180_000)
+            Unit
         }
     }
     internal suspend fun measure(file: File, page: ImagePage): ImagePage {
-        val info = withFile(file, ImageProtocol.META)
+        val info = withWorker { withFile(file, ImageProtocol.META) }
         return page.copy(width = info.getInt("width"), height = info.getInt("height"), measured = true,
             animationCandidate = info.getBoolean("animationCandidate"))
     }
@@ -94,8 +154,9 @@ class ImageEngine(private val context: Context) {
     internal suspend fun animate(file: File, display: (Bitmap) -> Unit) {
         val token = serial.incrementAndGet()
         val session = Bundle().apply { putInt("playback", token) }
+        val (owner, first) = withWorker { this to withFile(file, ImageProtocol.PLAY, Bundle(session)) }
         try {
-            var result = withFile(file, ImageProtocol.PLAY, Bundle(session))
+            var result = first
             val memory = result.getParcelable<SharedMemory>("pixels") ?: return
             memory.use {
                 val width = result.getInt("width")
@@ -116,26 +177,28 @@ class ImageEngine(private val context: Context) {
                         if (next <= 0L) break
                         back = 1 - back
                         delay(maxOf(started + 33, next) - SystemClock.uptimeMillis())
-                        result = request(ImageProtocol.NEXT_FRAME, session)
+                        result = lock.withLock { owner.request(ImageProtocol.NEXT_FRAME, session) }
                     }
                 } finally { SharedMemory.unmap(buffer) }
             }
         } finally {
             withContext(NonCancellable) {
-                if (!closed) runCatching { request(ImageProtocol.END_PLAYBACK, session) }
+                lock.withLock { if (!owner.stopped) runCatching { owner.request(ImageProtocol.END_PLAYBACK, session) } }
             }
         }
     }
-    private suspend fun withFile(file: File, command: Int, input: Bundle = Bundle()): Bundle =
+    private suspend fun Worker.withFile(file: File, command: Int, input: Bundle = Bundle()): Bundle =
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
             input.putParcelable("file", fd); input.putString("key", file.name)
             request(command, input)
         }
     @Suppress("DEPRECATION")
     suspend fun render(file: File, pw: Int, ph: Int, x: Int, y: Int, w: Int, h: Int): Bitmap {
-        val result = withFile(file, ImageProtocol.TILE, Bundle().apply {
-            putInt("pw", pw); putInt("ph", ph); putInt("x", x); putInt("y", y); putInt("w", w); putInt("h", h)
-        })
+        val result = withWorker {
+            withFile(file, ImageProtocol.TILE, Bundle().apply {
+                putInt("pw", pw); putInt("ph", ph); putInt("x", x); putInt("y", y); putInt("w", w); putInt("h", h)
+            })
+        }
         val memory = result.getParcelable<SharedMemory>("pixels") ?: throw ImageFailure("이미지를 표시하지 못했습니다.")
         return memory.use {
             val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -144,13 +207,10 @@ class ImageEngine(private val context: Context) {
         }
     }
     fun close() {
-        if (closed) return
-        closed = true
-        runCatching { remote?.send(Message.obtain(null, ImageProtocol.STOP)) }
-        val failure = ImageFailure("이미지 문서가 닫혔습니다. 다시 열어 주세요.")
-        connecting?.completeExceptionally(failure)
-        pending.entries.forEach { (key, waiter) -> if (pending.remove(key, waiter)) waiter.resumeWith(Result.failure(failure)) }
-        if (bound) { runCatching { context.unbindService(connection) }; bound = false }
-        remote = null
+        val active = synchronized(this) {
+            closed = true
+            worker.also { worker = null }
+        }
+        active?.stop()
     }
 }

@@ -40,5 +40,9 @@ class MainActivity : FragmentActivity() {
     }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); model?.openExternal(intent) }
     override fun onResume() { super.onResume(); model?.foreground() }
+    override fun onPause() {
+        model?.let { vm -> if (vm.imageReader.opened != null) vm.action { vm.imageReader.flush() } }
+        super.onPause()
+    }
     override fun onStop() { scrollTouchTrace.finish("background"); model?.background(); super.onStop() }
 }

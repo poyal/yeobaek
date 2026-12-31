@@ -26,6 +26,21 @@ class ReadingEndTest {
         val entries = listOf(file("same.txt", "first"), file("same.txt", "second"))
         assertEquals("second", nextReadingEntry(entries, "first") { false }?.id)
     }
+    @Test fun aQueuedTapOnlyOpensTheDisplayedFileInTheSameReader() {
+        val file = file("2.zip")
+        val refresh = ReadingEnd("reader", next = file)
+        val queued = refresh.copy(opening = true)
+        val result = ReadingEnd("reader", loading = false, next = file)
+        assertTrue(refresh.canOpen)
+        assertFalse(queued.canOpen)
+        assertTrue(queued.confirmsQueuedOpen(result))
+        assertFalse(refresh.confirmsQueuedOpen(result))
+        assertFalse(queued.confirmsQueuedOpen(result.copy(token = "other")))
+        assertFalse(queued.confirmsQueuedOpen(result.copy(next = null)))
+        assertFalse(queued.confirmsQueuedOpen(result.copy(next = file.copy(id = "another"))))
+        assertFalse(queued.confirmsQueuedOpen(result.copy(next = file.copy(uri = "content://another/2.zip"))))
+        assertFalse(queued.confirmsQueuedOpen(result.copy(error = "unavailable")))
+    }
     @Test fun imageFoldersAreBooksButEmptyFoldersAndLooseImagePagesAreNotNextBooks() {
         val entries = listOf(file("Volume 1", folder = true), file("Empty", folder = true),
             file("Volume 2", folder = true), file("1.png"), file("Volume 3.cbz"))

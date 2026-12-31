@@ -3,6 +3,8 @@ package com.poyal.yeobaek.image
 import com.poyal.yeobaek.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 class ImageReaderController(private val scope: CoroutineScope, private val dao: LibraryDao, private val activate: suspend (Book) -> Long = dao::activate, private val error: (String) -> Unit) {
@@ -14,13 +16,15 @@ class ImageReaderController(private val scope: CoroutineScope, private val dao: 
     val marks = MutableStateFlow<List<ImageBookmark>>(emptyList())
     private var revision = 0L
     private var sequence = 0L
-    private var dirty = false
-    private var activating = false
+    private val writer = Mutex()
+    private var pending: ImageLocator? = null
+    private var activation: Job? = null
     private var saveJob: Job? = null
     private var marksJob: Job? = null
     fun show(value: OpenImages) {
         opened = value; locator.value = value.initial; seek.value = null; marks.value = emptyList()
-        revision = 0; sequence = 0; dirty = false; activating = false
+        revision = 0; sequence = 0; pending = null; activation = null
+        saveJob?.cancel()
         marksJob?.cancel()
         marksJob = scope.launch {
             val pageNumbers by lazy { value.source.pages.value.withIndex().associate { it.value.key to it.index } }
@@ -33,40 +37,59 @@ class ImageReaderController(private val scope: CoroutineScope, private val dao: 
             }
         }
     }
-    fun ready() {
-        val doc = opened ?: return
-        if (revision != 0L || activating) return
-        activating = true
-        scope.launch {
+    fun ready(token: String) {
+        val doc = opened?.takeIf { it.token == token } ?: return
+        if (revision != 0L || activation?.isActive == true) return
+        activation = scope.launch {
             try {
                 val next = activate(doc.book)
-                if (opened?.token != doc.token) { dao.consumeRevision(next); return@launch }
-                revision = next; dirty = true; flush()
+                if (opened !== doc) { dao.consumeRevision(next); return@launch }
+                revision = next
+                writePending(doc)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { error("이미지 독서 기록을 시작하지 못했습니다. 다시 열어 주세요.") }
-            finally { if (opened?.token == doc.token) activating = false }
+            catch (_: Exception) { if (opened === doc) error("이미지 독서 기록을 시작하지 못했습니다. 다시 열어 주세요.") }
         }
     }
-    fun position(value: ImageLocator) {
-        val doc = opened ?: return
-        locator.value = value.constrained(doc.source.pages.value); dirty = true
-        saveJob?.cancel(); saveJob = scope.launch { delay(300); flush() }
+    fun position(token: String, value: ImageLocator) {
+        val doc = opened?.takeIf { it.token == token } ?: return
+        val position = value.constrained(doc.source.pages.value)
+        locator.value = position
+        pending = position
+        saveJob?.cancel()
+        saveJob = scope.launch {
+            delay(300)
+            // Further scrolling may cancel a timer, never a database write.
+            saveJob = null
+            writePending(doc)
+        }
     }
     suspend fun flush() {
         val doc = opened ?: return
-        if (!dirty || revision == 0L) return
-        val p = locator.value; val session = revision; dirty = false
+        saveJob?.cancel()
+        saveJob = null
+        activation?.join()
+        writePending(doc)
+    }
+    private suspend fun writePending(doc: OpenImages) = writer.withLock {
+        if (opened !== doc || revision == 0L) return@withLock
+        val p = pending ?: return@withLock
         try {
             HistoryTiming.measure("HistoryPosition") {
-                dao.saveImage(ImagePosition(doc.book.id, doc.book.version, p.key, p.page, p.x, p.y, p.zoom, p.completed, session, ++sequence, p.segment, p.secondHalf))
+                dao.saveImage(ImagePosition(doc.book.id, doc.book.version, p.key, p.page, p.x, p.y, p.zoom,
+                    p.completed, revision, ++sequence, p.segment, p.secondHalf))
             }
-        }
-        catch (e: CancellationException) { dirty = true; throw e }
-        catch (_: Exception) { if (opened?.token == doc.token) dirty = true; error("이미지 읽기 위치를 저장하지 못했습니다.") }
+            if (pending === p) pending = null
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { if (opened === doc) error("이미지 읽기 위치를 저장하지 못했습니다.") }
     }
     suspend fun close() {
-        flush(); val doc = opened; opened = null; revision = 0
-        saveJob?.cancel(); marksJob?.cancel(); doc?.source?.close()
+        val doc = opened ?: return
+        flush()
+        if (opened !== doc) return
+        opened = null
+        pending = null
+        revision = 0
+        saveJob?.cancel(); marksJob?.cancel(); doc.source.close()
     }
     fun move(value: ImageLocator) { opened?.let { seek.value = ImageSeek(value.constrained(it.source.pages.value)) } }
     fun toggleBookmark() {

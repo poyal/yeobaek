@@ -37,6 +37,7 @@ class ImageViewTest {
         val source = ImageSource.folder(context, ImageStore(dir), entries, FolderSource(context.contentResolver))
         val writers = pipes.map { ParcelFileDescriptor.AutoCloseOutputStream(it[1]) }
         val waits = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
+        val reported = java.util.concurrent.CopyOnWriteArrayList<Int>()
         lateinit var view: ImageDocumentView
         fun deliver(index: Int, color: Int) {
             val image = if (index == 0) Bitmap.createBitmap(1600, 2400, Bitmap.Config.ARGB_8888)
@@ -56,6 +57,7 @@ class ImageViewTest {
             compose.setContent { AndroidView(factory = { ctx -> ImageDocumentView(ctx).also {
                 view = it
                 it.onWaiting = { waiting -> waits.add(waiting) }
+                it.onPosition = { position -> reported.add(position.page) }
                 it.configure(ImagePreferences(mode = ImageMode.PAGED), Color.WHITE)
                 it.open(source, ImageLocator())
             } }, modifier = Modifier.fillMaxSize()) }
@@ -73,6 +75,7 @@ class ImageViewTest {
             compose.runOnIdle {
                 MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, 30f, 30f, 0).also { view.onTouchEvent(it); it.recycle() }
                 view.turn(1)
+                assertEquals("The blocked page must not replace the last drawn page", 0, reported.last())
             }
             // Keep the touch down: geometry must stay stable, but the preview can already paint.
             deliver(1, Color.BLUE)
@@ -84,6 +87,7 @@ class ImageViewTest {
             compose.waitUntil(10_000) { view.renderStatus().let { it.visible > 0 && it.complete == it.visible } }
             compose.runOnIdle {
                 assertEquals(1, view.locator().page)
+                assertEquals(1, reported.last())
                 assertEquals(listOf(true, false), waits)
                 view.move(view.locator().copy(zoom = 4f))
                 assertEquals(Color.BLUE, centerColor())
@@ -98,6 +102,29 @@ class ImageViewTest {
             pipes.forEach { it[0].close() }
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun failedPageCannotOverwriteTheLastDrawnPosition() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val dir = File(instrument.targetContext.cacheDir, "image-failed-position")
+        val source = ImageSource.archive(instrument.targetContext, ImageStore(dir),
+            { instrument.context.assets.open("images/broken-image.zip") })
+        val reported = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        lateinit var view: ImageDocumentView
+        var failure: Int? = null
+        try {
+            compose.setContent { AndroidView(factory = { ctx -> ImageDocumentView(ctx).also {
+                view = it
+                it.onPosition = { position -> reported.add(position.page) }
+                it.onFailure = { page, _ -> failure = page }
+                it.configure(ImagePreferences(mode = ImageMode.PAGED), Color.WHITE)
+                it.open(source, ImageLocator(page = 1))
+            } }, modifier = Modifier.fillMaxSize()) }
+            compose.waitUntil(15_000) { reported.lastOrNull() == 1 }
+            compose.runOnIdle { view.turn(-1) }
+            compose.waitUntil(15_000) { failure == 0 }
+            compose.runOnIdle { assertEquals(listOf(1), reported.distinct()) }
+        } finally { compose.runOnIdle { view.dispose() }; source.close(); dir.deleteRecursively() }
     }
 
     @Test fun previousUnmeasuredSpreadLtr() = checkPreviousUnmeasuredSpread(ImageDirection.LTR)

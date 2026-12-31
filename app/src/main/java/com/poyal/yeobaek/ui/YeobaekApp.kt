@@ -121,8 +121,10 @@ import java.util.Locale
                 else if (showingImagePages) ImagePagesScreen(vm, state.imageReader!!, image)
                 else if (showingGeneralSettings) GeneralSettingsScreen(vm, app)
                 else if (state.epubReader != null) EpubReaderScreen(vm, state.epubReader!!, epub, Modifier.weight(1f))
-                else if (state.imageReader != null) ImageReaderScreen(vm, state.imageReader!!, image, Modifier.weight(1f),
-                    state.readingEnd?.takeIf { it.token == state.imageReader?.token }?.folderPosition)
+                else if (state.imageReader != null) key(state.imageReader!!.token) {
+                    ImageReaderScreen(vm, state.imageReader!!, image, Modifier.weight(1f),
+                        state.readingEnd?.takeIf { it.token == state.imageReader?.token }?.folderPosition)
+                }
                 else if (state.pdfReader != null) PdfReaderScreen(vm, state.pdfReader!!, pdf, Modifier.weight(1f))
                 else if (state.reader != null) ReaderScreen(vm, state.reader!!, txt, Modifier.weight(1f))
                 else {

@@ -71,6 +71,8 @@ class ImageDocumentView(context: Context) : View(context) {
     private var zoom = 1f
     private var pinchResolution: Float? = null
     private var lastPositionReport = 0L
+    private var reportedPosition: ImageLocator? = null
+    private var needsPositionReport = true
     // Dimensions at 1x exclude page gaps, which stay the same size at every zoom.
     private var baseHeight = 0f
     private var baseGroupWidth = 0f
@@ -450,8 +452,8 @@ class ImageDocumentView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         if (!reportImmediately && now - lastPositionReport < 100) return
         lastPositionReport = now
+        needsPositionReport = true
         val position = locator()
-        if (ready && pending == null) onPosition(position)
         contentDescription = "이미지 ${position.page + 1} / ${pages.size} 페이지${if (position.segment >= 0) if (position.segment == 0) " · 왼쪽" else " · 오른쪽" else ""} · ${(zoom * 100).toInt()}%"
     }
     private fun hit(x: Float, y: Float): Triple<Int, Float, Float>? {
@@ -534,6 +536,10 @@ class ImageDocumentView(context: Context) : View(context) {
         var first = -1
         var last = -1
         var painted = false
+        val position = locator()
+        val anchor = slotOf(position.page, position.segment)
+        var anchorPainted = false
+        var lastPagePainted = false
         var geometryReady = true
         var failedPage: Int? = null
         val resolution = pinchResolution ?: (ceil(zoom * 2) / 2)
@@ -584,6 +590,10 @@ class ImageDocumentView(context: Context) : View(context) {
             } else canPaint && cache.draw(canvas, page, full, viewport, exact, paint)
             canvas.restoreToCount(save)
             painted = painted || hasPixels
+            if (hasPixels && page !in failures) {
+                if (slot == anchor) anchorPainted = true
+                if (page == pages.lastIndex) lastPagePainted = true
+            }
             if (page in failures) {
                 // The previous page can still be visible behind the top toolbar after a skip.
                 if (area.bottom > topPad && area.top < height - bottomPad &&
@@ -603,10 +613,18 @@ class ImageDocumentView(context: Context) : View(context) {
         }
 
         if (playing.isNotEmpty() || playback.isNotEmpty()) updatePlayback(doc, playing)
-        if (painted && !ready && pending == null && locator().page.let { pages[it].measured && !needsAutoCrop(it) }) {
-            ready = true
-            onReady()
-            changed()
+        // Layout and scrolling can advance before decoding succeeds. Only persist a drawn anchor.
+        if (needsPositionReport && anchorPainted && pending == null && failedPage == null && (!position.completed || lastPagePainted)) {
+            needsPositionReport = false
+            if (position != reportedPosition) {
+                reportedPosition = position
+                onPosition(position)
+            }
+            if (!ready) {
+                ready = true
+                onReady()
+                changed()
+            }
         }
         updateWaiting(first >= 0 && !painted && failedPage == null)
         if (failedPage != reportedFailure) {

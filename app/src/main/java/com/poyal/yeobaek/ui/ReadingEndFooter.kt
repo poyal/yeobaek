@@ -39,14 +39,15 @@ internal fun ReadingEndFooter(end: ReadingEnd?, modifier: Modifier, visible: Boo
     Column(modifier.then(placement).fillMaxWidth().background(LocalPaper.current.surface).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         val label = when {
-            end == null || end.loading -> "다음 책 확인 중"
-            end.error != null -> "다시 시도"
+            end == null -> "다음 책 확인 중"
             end.opening -> "다음 책 여는 중"
+            end.loading && !end.canOpen -> "다음 책 확인 중"
+            end.error != null -> "다시 시도"
             end.next != null -> "다음 책으로"
             else -> "마지막입니다"
         }
         val detail = end?.error ?: end?.next?.name
-        val enabled = visible && end != null && !end.loading && !end.opening && (end.next != null || end.error != null)
+        val enabled = visible && end != null && (end.canOpen || (!end.loading && !end.opening && end.error != null))
         val click = if (end?.error != null) retry else next
         val window = LocalWindowInfo.current.containerSize
         if (reserveSpace && window.width > window.height && window.height < with(LocalDensity.current) { 480.dp.roundToPx() }) {

@@ -549,8 +549,8 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
     fun chooseResume(resume: Boolean) = action {
         val book = ui.value.resume ?: return@action
         _ui.update { it.copy(resume = null) }
-        dao.consumeCandidate()
-        if (resume) openBook(book)
+        // A failed or cancelled reopen must not discard the last successful session.
+        if (resume) openBook(book) else dao.consumeCandidate()
     }
     private var externalLaunch = false
     fun openExternal(intent: android.content.Intent) {
@@ -873,7 +873,13 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
         _ui.update { it.copy(reader = opened, imageReader = null, pdfReader = null, epubReader = null, sheet = null, info = null, missingBook = null, preparing = null, error = null, changed = null, searchHits = emptyList(), searchResult = null, searchQuery = "", searchPageStart = 0) }
         marksJob = viewModelScope.launch { dao.bookmarks(opened.book.id).collect { _bookmarks.value = it } }
     }
-    fun cancelOpen() { ++entryRequest; ++openGeneration; openJob?.cancel(); endOpenTrace(); _ui.update { it.copy(preparing = null) } }
+    fun cancelOpen() {
+        ++entryRequest; ++openGeneration; openJob?.cancel(); endOpenTrace()
+        _ui.update {
+            val end = it.readingEnd
+            it.copy(preparing = null, readingEnd = if (end?.loading == true && end.opening) end.copy(opening = false) else end)
+        }
+    }
     fun readerReady(token: String) {
         if (activeSession != 0L || activationToken == token) return
         val opened = ui.value.reader?.takeIf { it.token == token } ?: return
@@ -967,7 +973,9 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
             catch (_: Exception) { ReadingEnd(token, loading = false, error = "다음 항목을 확인하지 못했어요. 폴더에서 파일과 접근 권한을 확인해 주세요.") }
             if (readerToken() == token) {
                 result.path.lastOrNull()?.let { recentHistory.rememberListing(it, result.entries) }
+                val queued = ui.value.readingEnd?.confirmsQueuedOpen(result) == true
                 _ui.update { if (it.readingEnd?.token == token) it.copy(readingEnd = result) else it }
+                if (queued) readNext(token)
                 // Publish Next first. A slow or unavailable sibling must not hold up navigation.
                 val parent = result.path.lastOrNull() ?: return@launch
                 if (!book.isVolume()) return@launch
@@ -986,7 +994,11 @@ class AppViewModel internal constructor(application: Application, driveApi: ((Dr
         val before = ui.value
         val end = before.readingEnd ?: return
         val next = end.next ?: return
-        if (end.token != token || readerToken() != token || end.loading || end.opening || (end.error != null && encoding == null)) return
+        if (end.token != token || readerToken() != token || end.opening || (end.error != null && encoding == null)) return
+        if (end.loading) {
+            if (end.canOpen && encoding == null) _ui.update { it.copy(readingEnd = end.copy(opening = true)) }
+            return
+        }
         val sameStorage = next.uri.startsWith(PREFIX) == drive.options.value.selected
         _ui.update {
             val opening = it.copy(readingEnd = end.copy(opening = true, error = null))

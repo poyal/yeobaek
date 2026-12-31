@@ -81,9 +81,9 @@ fun imageBackground(prefs: ImagePreferences, app: PaperColors): Color = when (pr
     Box(modifier.fillMaxSize().clipToBounds()) {
         if (actionHeight > 0) key(opened.token) {
             AndroidView(factory = { ctx -> ImageDocumentView(ctx).also { native ->
-                native.onReady = reader::ready
+                native.onReady = { reader.ready(opened.token) }
                 native.onWaiting = { waitingForImage = it }
-                native.onPosition = reader::position
+                native.onPosition = { reader.position(opened.token, it) }
                 native.onEndActionTop = { endTop = it }
                 native.onTap = { if (nativeMenu == MenuVisibility.TAP) vm.readerChrome.value = !vm.readerChrome.value }
                 native.onFailure = { page, message -> failure = page to message }

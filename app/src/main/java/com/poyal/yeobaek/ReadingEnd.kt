@@ -13,7 +13,14 @@ data class ReadingEnd(
     val entries: List<DocumentEntry> = emptyList(),
     val error: String? = null,
     val folderPosition: FolderBookPosition? = null,
-)
+) {
+    val canOpen get() = next != null && error == null && !opening
+
+    /** A tap during a refresh applies only to the file the reader saw. */
+    fun confirmsQueuedOpen(result: ReadingEnd): Boolean =
+        loading && opening && token == result.token && next != null && result.next != null &&
+            result.canOpen && !result.loading && next.id == result.next.id && next.uri == result.next.uri
+}
 
 /** Use the folder's existing sort order, without wrapping or replaying images in the same book. */
 internal fun nextReadingEntry(

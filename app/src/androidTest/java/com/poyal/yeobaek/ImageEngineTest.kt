@@ -1,6 +1,10 @@
 package com.poyal.yeobaek
 
+import android.content.*
 import android.graphics.*
+import android.os.IBinder
+import android.os.Message
+import android.os.Messenger
 import androidx.test.platform.app.InstrumentationRegistry
 import com.poyal.yeobaek.image.*
 import com.poyal.yeobaek.pdf.PDF_INVERSION
@@ -9,6 +13,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.Executor
 
 class ImageEngineTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -68,7 +73,7 @@ class ImageEngineTest {
             source.thumbnail(1).recycle()
         }
     }
-    @Test fun cancellingOneBookDoesNotKillAnotherAndWorkerDeathIsRecoverable() = runBlocking {
+    @Test fun cancellingOneBookDoesNotKillAnother() = runBlocking {
         fixture("mixed.cbz") { first ->
             fixture("mixed.cb7") { second ->
                 first.measure(0); second.close()
@@ -76,6 +81,50 @@ class ImageEngineTest {
             }
         }
         fixture("mixed.cbr") { it.thumbnail(0).recycle() }
+    }
+    @Test fun workerDeathReopensArchiveAndPreservesPageOrder() = runBlocking {
+        val directory = File(context.cacheDir, "image-rebind-${UUID.randomUUID()}")
+        val workers = object : ContextWrapper(context) {
+            var service: Messenger? = null
+            var disconnected = CompletableDeferred<Unit>()
+            val bindings = mutableMapOf<ServiceConnection, ServiceConnection>()
+            override fun bindIsolatedService(intent: Intent, flags: Int, name: String, executor: Executor,
+                                             conn: ServiceConnection): Boolean {
+                val proxy = object : ServiceConnection by conn {
+                    override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+                        service = Messenger(binder)
+                        conn.onServiceConnected(name, binder)
+                    }
+                    override fun onServiceDisconnected(name: ComponentName) {
+                        conn.onServiceDisconnected(name)
+                        disconnected.complete(Unit)
+                    }
+                }
+                bindings[conn] = proxy
+                return super.bindIsolatedService(intent, flags, name, executor, proxy)
+            }
+            override fun unbindService(conn: ServiceConnection) = super.unbindService(bindings.remove(conn)!!)
+            suspend fun stopWorker() {
+                disconnected = CompletableDeferred()
+                requireNotNull(service).send(Message.obtain(null, ImageProtocol.STOP))
+                withTimeout(10_000) { disconnected.await() }
+                assertTrue(bindings.isEmpty())
+            }
+        }
+        val source = ImageSource.archive(workers, ImageStore(directory), { instrumentation.context.assets.open("images/mixed.cbz") })
+        try {
+            val keys = source.pages.value.map { it.key }
+            source.thumbnail(0).recycle()
+            workers.stopWorker()
+            // A cached page first only needs a new decoder. The next one requires the archive.
+            source.thumbnail(0).recycle()
+            source.thumbnail(1).recycle()
+            workers.stopWorker()
+            source.thumbnail(2).recycle()
+            assertEquals(keys, source.pages.value.map { it.key })
+            assertEquals("10.webp", source.pages.value[2].name)
+        } finally { source.close(); directory.deleteRecursively() }
+        assertTrue(workers.bindings.isEmpty())
     }
     @Test fun cancelledPreparationCleansStagingAndDamagedCacheIsRebuilt() = runBlocking {
         val directory = File(context.cacheDir, "image-cache-test-${UUID.randomUUID()}")

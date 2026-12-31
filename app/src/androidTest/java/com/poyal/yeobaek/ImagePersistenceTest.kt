@@ -2,17 +2,71 @@ package com.poyal.yeobaek
 
 import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.platform.app.InstrumentationRegistry
 import com.poyal.yeobaek.data.*
 import com.poyal.yeobaek.image.*
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
 
 class ImagePersistenceTest {
+    @Test fun finalSaveWaitsForActivationAndCannotWriteAnOldViewIntoAnotherVolume() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()
+        val dao = db.library()
+        val gate = CompletableDeferred<Unit>()
+        val dir = java.io.File(context.cacheDir, "image-session-${UUID.randomUUID()}")
+        val controller = ImageReaderController(this, dao, { book -> gate.await(); dao.activate(book) }) { fail(it) }
+        suspend fun open(id: String): OpenImages {
+            val entries = (0..2).map { DocumentEntry("$it", "content://test/$id/$it", "$it.png", false, null, null, "image/png") }
+            val source = ImageSource.folder(context, ImageStore(dir), entries, FolderSource(context.contentResolver))
+            val book = Book(id, id, "content://test/$id", id, "", version = source.version, format = "IMAGE_FOLDER")
+            return OpenImages(book, source, ImageLocator()).also { controller.show(it) }
+        }
+        try {
+            val first = open("first")
+            controller.position(first.token, ImageLocator(page = 1))
+            controller.ready(first.token)
+            val closing = async(start = CoroutineStart.UNDISPATCHED) { controller.close() }
+            assertFalse(closing.isCompleted)
+            gate.complete(Unit)
+            withTimeout(10_000) { closing.await() }
+            assertEquals(1, dao.imagePosition("first", first.book.version)?.page)
+
+            val second = open("second")
+            controller.position(second.token, ImageLocator(page = 0))
+            controller.ready(second.token)
+            controller.flush()
+            val locked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val transaction = launch {
+                db.withTransaction { locked.complete(Unit); withTimeout(10_000) { release.await() } }
+            }
+            locked.await()
+            controller.position(second.token, ImageLocator(page = 1))
+            delay(400) // The timer has fired and the writer is waiting on the database.
+            controller.position(second.token, ImageLocator(page = 2, completed = true))
+            controller.position(first.token, ImageLocator(page = 0))
+            controller.ready(first.token)
+            release.complete(Unit)
+            transaction.join()
+            controller.close()
+            val saved = requireNotNull(dao.imagePosition("second", second.book.version))
+            assertEquals(2, saved.page)
+            assertTrue(saved.completed)
+            assertEquals("second", dao.session()?.bookId)
+        } finally {
+            gate.complete(Unit)
+            controller.close()
+            db.close()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun movingFolderPreservesPagePositionBookmarksAndBookId() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val db = Room.inMemoryDatabaseBuilder(context, LibraryDatabase::class.java).build()

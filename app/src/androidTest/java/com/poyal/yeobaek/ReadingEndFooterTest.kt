@@ -51,9 +51,10 @@ class ReadingEndFooterTest {
         ui.onNodeWithTag("reading_end_next").assertIsNotEnabled()
         ui.runOnIdle { state = ReadingEnd("test", loading = false, next = entry) }
         ui.onNodeWithText(entry.name).assertIsDisplayed()
+        ui.runOnIdle { state = state!!.copy(loading = true) }
         ui.onNodeWithTag("reading_end_next").assertTextEquals("다음 책으로").performClick()
         ui.runOnIdle { assertEquals(1, next); state = state!!.copy(opening = true) }
-        ui.onNodeWithTag("reading_end_next").assertIsNotEnabled()
+        ui.onNodeWithTag("reading_end_next").assertTextEquals("다음 책 여는 중").assertIsNotEnabled()
     }
     @Test fun lastBookIsDisabledAndLookupFailureCanRetry() {
         var state by mutableStateOf(ReadingEnd("test", loading = false))
