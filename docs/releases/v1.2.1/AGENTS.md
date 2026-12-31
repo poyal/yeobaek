@@ -62,4 +62,8 @@ Android 11에서 1·10·50·100MiB TXT 열기 시간은 각각 1,523·1,458·2,9
 
 ## 공개 파일 확인
 
-게시 후 [최신 검증 기록](https://github.com/poyal/yeobaek/blob/main/docs/releases/v1.2.1/AGENTS.md)에 초안과 공개 주소의 재다운로드 결과를 기록합니다.
+[여백 v1.2.1](https://github.com/poyal/yeobaek/releases/tag/v1.2.1)을 2027년 1월 1일 오전 4시 7분 1초(한국 시간)에 정식 공개했습니다. [태그가 가리키는 커밋](https://github.com/poyal/yeobaek/commit/dc2ec484751b9de11c615d6ffa50a7635fd6b2d2)은 위 앱 소스에 매뉴얼과 검증 기록을 추가한 커밋입니다.
+
+- 초안에서 APK와 체크섬 두 파일의 업로드 상태, 이름, 크기와 GitHub SHA-256을 확인하고 두 파일을 다시 내려받아 검증본과 바이트 단위로 비교했습니다.
+- 공개 후 로그인 없이 최신 정식 릴리즈 API에서 v1.2.1(릴리즈 ID 505738969)을 확인했습니다. 초안과 사전 출시 표시는 모두 꺼져 있었습니다.
+- 오전 4시 7분 20초에 [공개 APK](https://github.com/poyal/yeobaek/releases/download/v1.2.1/yeobaek-1.2.1.apk)와 [체크섬](https://github.com/poyal/yeobaek/releases/download/v1.2.1/yeobaek-1.2.1.sha256)의 재다운로드 검증을 마쳤습니다. 두 파일의 GitHub 해시와 실제 바이트가 모두 일치했고 공개 APK의 v2 서명과 기존 인증서도 다시 확인했습니다.
